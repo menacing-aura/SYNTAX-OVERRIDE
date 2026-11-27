@@ -139,7 +139,7 @@ export interface GraphNode {
 }
 
 export function layoutGraph(index: RadarIndex, impact: ImpactFile[]) {
-  const width = 152;
+  const width = 126;
   const height = 49;
   const root = impact[0];
   if (!root) return { width: 0, height: 0, nodeWidth: width, nodeHeight: height, nodes: [] as GraphNode[] };
@@ -169,10 +169,10 @@ export function layoutGraph(index: RadarIndex, impact: ImpactFile[]) {
         findings.some(finding => ["warning", "unused", "duplicate"].includes(finding.kind)) ? "warning" :
         item.depth === 0 ? "normal" : "dependency";
       return {
-        file: item.file, x: 22 + x * 182, y: (graphHeight - column.length * 67) / 2 + y * 67 + 9,
+        file: item.file, x: 14 + x * 145, y: (graphHeight - column.length * 67) / 2 + y * 67 + 9,
         line: item.line, tone, from: item.from, inbound: item.depth < 0
       };
     });
   });
-  return { nodeWidth: width, nodeHeight: height, width: Math.max(22 * 2 + width, columns.size * 182 + 10), height: graphHeight, nodes };
+  return { nodeWidth: width, nodeHeight: height, width: 28 + width + (columns.size - 1) * 145, height: graphHeight, nodes };
 }

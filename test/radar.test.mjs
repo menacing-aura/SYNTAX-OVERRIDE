@@ -31,3 +31,12 @@ test("Radar handles cycles and shows import, error, and focus nodes", () => {
   assert.equal(new Set(impact.map(item => item.file.path)).size, 4);
   assert.equal(impact.length, 4);
 });
+
+test("A four-step impact chain fits the desktop graph pane", () => {
+  const last = file(spec.path, [dashboard.path]);
+  const chain = { files: [auth, user, dashboard, last] };
+  const impact = projectImpact(chain, "auth");
+  const layout = layoutGraph(chain, impact);
+  assert.deepEqual(impactChain(impact), ["auth.ts", "user.ts", "dashboard.tsx", "dashboard.test.ts"]);
+  assert(layout.width <= 600);
+});
