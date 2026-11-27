@@ -2,6 +2,6 @@
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "default",
   "description": "Default desktop capability for Syntax Override",
-  "windows": ["main"],
+  "webviews": ["main"],
   "permissions": ["core:default"]
 }

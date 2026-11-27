@@ -1,218 +1,373 @@
-import { useMemo, useState } from "react";
+import { useEffect, useRef, useState } from "react";
+import { invoke, isTauri } from "@tauri-apps/api/core";
+import { listen } from "@tauri-apps/api/event";
 import Editor, { DiffEditor } from "@monaco-editor/react";
+import { FixDialog, type FixContext, type FixResult } from "./FixDialog";
+import { RunCenter } from "./RunCenter";
+import { RunPreview } from "./RunPreview";
 import { presets, starterCode } from "./demo";
+import { message, shortcut, type RunSnapshot, type Shortcut } from "./run-model";
 import { runDemoOverride } from "./transform";
+import { useRunCenter } from "./use-run-center";
 
-type ViewMode = "editor" | "diff";
+type View = "editor" | "diff" | "preview";
+type FileEntry = { name: string; path: string; directory: boolean };
+type Workspace = { id: number; name: string; files: FileEntry[] };
+type SourceFile = { path: string; saved: string };
+type Proposal = { original: string; source: string; summary?: string };
+
+const languages: Record<string, string> = {
+  ts: "typescript", tsx: "typescript", js: "javascript", jsx: "javascript",
+  mjs: "javascript", cjs: "javascript", py: "python", html: "html", css: "css",
+  json: "json", md: "markdown", yaml: "yaml", yml: "yaml", toml: "ini", rs: "rust"
+};
+
+function FileTree({ files, levels, active, onChoose, depth = 0 }: {
+  files: FileEntry[];
+  levels: Record<string, FileEntry[]>;
+  active?: string;
+  onChoose: (file: FileEntry) => void;
+  depth?: number;
+}) {
+  return (
+    <ul className="project-tree">
+      {files.map(file => {
+        const children = levels[file.path];
+        return <li key={file.path}>
+          <button className={`project-row ${active === file.path ? "active" : ""}`} onClick={() => onChoose(file)}
+            aria-expanded={file.directory ? Boolean(children) : undefined}
+            aria-current={active === file.path ? "true" : undefined} title={file.path}
+            style={{ paddingInlineStart: 10 + depth * 12 }}>
+            <span className="tree-indicator" aria-hidden="true">{file.directory ? children ? "⌄" : "›" : "·"}</span>
+            <span className="file-name">{file.name}</span>
+          </button>
+          {file.directory && children && <FileTree files={children} levels={levels} active={active} depth={depth + 1} onChoose={onChoose} />}
+        </li>;
+      })}
+    </ul>
+  );
+}
 
 export default function App() {
+  const native = isTauri();
+  const center = useRunCenter(native);
+  const [workspace, setWorkspace] = useState<Workspace | null>(null);
+  const [levels, setLevels] = useState<Record<string, FileEntry[]>>({});
+  const [file, setFile] = useState<SourceFile | null>(null);
   const [source, setSource] = useState(starterCode);
   const [instruction, setInstruction] = useState("Remove console logs");
-  const [proposal, setProposal] = useState<string | null>(null);
+  const [proposal, setProposal] = useState<Proposal | null>(null);
   const [history, setHistory] = useState<string[]>([]);
-  const [view, setView] = useState<ViewMode>("editor");
+  const [view, setView] = useState<View>("editor");
+  const [notice, setNotice] = useState("");
+  const [fixContext, setFixContext] = useState<FixContext | null>(null);
+  const [opening, setOpening] = useState(false);
+  const [saving, setSaving] = useState(false);
+  const [preparingFix, setPreparingFix] = useState(false);
+  const fileRequest = useRef(0);
+  const fixRequest = useRef(0);
+  const inPicker = useRef(false);
+  const current = useRef({ workspace, file, source, runId: center.run.runId });
+  current.current = { workspace, file, source, runId: center.run.runId };
+  const dirty = file !== null && source !== file.saved;
+  const basename = file?.path.split("/").at(-1) ?? "playground.ts";
+  const extension = basename.split(".").at(-1)?.toLowerCase() ?? "";
+  const language = languages[extension] ?? "plaintext";
+  const changed = proposal !== null && proposal.source !== proposal.original && source === proposal.original;
 
-  const changed = proposal !== null && proposal !== source;
-  const lineCount = useMemo(() => source.split("\n").length, [source]);
+  function loadDocument(path: string | null, value: string) {
+    setFile(path ? { path, saved: value } : null);
+    setSource(value);
+    setHistory([]);
+    setProposal(null);
+    setView("editor");
+  }
 
-  function runOverride() {
-    const next = runDemoOverride(source, instruction);
-    setProposal(next);
+  async function openFolder(): Promise<Workspace | null> {
+    if (!native) {
+      setNotice("Open the desktop app to select a project folder.");
+      return null;
+    }
+    if (inPicker.current || (dirty && !window.confirm("Discard unsaved changes and open another folder?"))) return null;
+    inPicker.current = true;
+    setOpening(true);
+    setNotice("");
+    try {
+      const next = await invoke<Workspace | null>("ide_open_folder");
+      if (next) {
+        fileRequest.current++;
+        fixRequest.current++;
+        setWorkspace(next);
+        setLevels({});
+        loadDocument(null, starterCode);
+      }
+      return next;
+    } catch (error) {
+      setNotice(message(error));
+      return null;
+    } finally {
+      inPicker.current = false;
+      setOpening(false);
+    }
+  }
+
+  async function chooseFile(entry: FileEntry) {
+    if (!workspace) return;
+    const workspaceId = workspace.id;
+    if (entry.directory) {
+      if (levels[entry.path]) {
+        setLevels(previous => {
+          const next = { ...previous };
+          delete next[entry.path];
+          return next;
+        });
+      } else {
+        try {
+          const files = await invoke<FileEntry[]>("ide_list_files", { workspaceId, path: entry.path });
+          if (current.current.workspace?.id === workspaceId) setLevels(previous => ({ ...previous, [entry.path]: files }));
+        } catch (error) { setNotice(message(error)); }
+      }
+      return;
+    }
+    if (entry.path === file?.path) { setView("editor"); return; }
+    if (dirty && !window.confirm("Discard unsaved changes and open this file?")) return;
+    const revision = ++fileRequest.current;
+    try {
+      const value = await invoke<string>("ide_read_file", { workspaceId, path: entry.path });
+      if (revision === fileRequest.current && current.current.workspace?.id === workspaceId) {
+        loadDocument(entry.path, value);
+        setNotice("");
+      }
+    } catch (error) { if (revision === fileRequest.current) setNotice(message(error)); }
+  }
+
+  async function saveFile() {
+    if (!workspace || !file || !dirty || saving) return;
+    const workspaceId = workspace.id;
+    const { path, saved } = file;
+    const text = source;
+    setSaving(true);
+    setNotice("");
+    try {
+      await invoke("ide_save_file", { workspaceId, path, expected: saved, text });
+      if (current.current.workspace?.id === workspaceId && current.current.file?.path === path) {
+        setFile({ path, saved: text });
+        setNotice("File saved.");
+      }
+    } catch (error) {
+      setNotice(message(error));
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  function runProject(restart = false) {
+    if (opening) return;
+    void center.perform(async () => {
+      const project = workspace ?? await openFolder();
+      if (!project) return null;
+      if (dirty) setNotice("Run uses saved files. Save your edits to include them.");
+      return invoke<RunSnapshot>("run_start", { workspaceId: project.id, restart });
+    });
+  }
+
+  function runCommand(command: "run_stop" | "run_clear") {
+    void center.perform(() => invoke<RunSnapshot>(command));
+  }
+
+  function demoOverride() {
+    setProposal({ original: source, source: runDemoOverride(source, instruction) });
     setView("diff");
   }
 
   function applyOverride() {
-    if (!proposal || proposal === source) return;
-    setHistory((items) => [...items, source]);
-    setSource(proposal);
+    if (view !== "diff" || !proposal || !changed) return;
+    setHistory(items => [...items, source]);
+    setSource(proposal.source);
     setProposal(null);
     setView("editor");
-  }
-
-  function rejectOverride() {
-    setProposal(null);
-    setView("editor");
+    if (file) setNotice("Changes applied to the editor. Save to write them to disk.");
   }
 
   function undo() {
-    const previous = history.at(-1);
-    if (previous === undefined) return;
-    setSource(previous);
-    setHistory((items) => items.slice(0, -1));
+    const value = history.at(-1);
+    if (value === undefined) return;
+    setSource(value);
+    setHistory(items => items.slice(0, -1));
     setProposal(null);
     setView("editor");
   }
+
+  async function prepareFix() {
+    if (!workspace || preparingFix) return;
+    setPreparingFix(true);
+    setNotice("");
+    const attempt = ++fixRequest.current;
+    try {
+      const context = await invoke<FixContext>("prepare_fix", { workspaceId: workspace.id, path: file?.path ?? null, text: source });
+      if (attempt !== fixRequest.current || current.current.workspace?.id !== context.workspaceId) return;
+      if (dirty && context.target !== file?.path) {
+        setNotice(`Save or discard your edits before opening the fix for ${context.target}.`);
+        return;
+      }
+      setFixContext(context);
+    } catch (error) {
+      setNotice(message(error));
+    } finally {
+      setPreparingFix(false);
+    }
+  }
+
+  function closeFix() {
+    fixRequest.current++;
+    setFixContext(null);
+  }
+
+  async function requestFix(apiKey: string) {
+    const context = fixContext;
+    if (!context) return;
+    const original = context.files[0].text;
+    const attempt = fixRequest.current;
+    const result = await invoke<FixResult>("suggest_fix", { context, apiKey });
+    if (attempt !== fixRequest.current) return;
+    if (current.current.runId !== context.runId || current.current.workspace?.id !== context.workspaceId) {
+      throw new Error("The run changed while preparing the fix.");
+    }
+    if (current.current.file?.path === context.target) {
+      if (current.current.source !== original) throw new Error("The editor contents changed. Prepare the fix again.");
+    } else {
+      const disc = await invoke<string>("ide_read_file", { workspaceId: context.workspaceId, path: context.target });
+      if (attempt !== fixRequest.current) return;
+      if (disc !== original) throw new Error("The target file changed on disk. Prepare the fix again.");
+      loadDocument(context.target, disc);
+    }
+    setProposal({ original, source: result.source, summary: result.summary });
+    setView("diff");
+    closeFix();
+  }
+
+  const keys = useRef<(action: Shortcut | "save") => void>(() => undefined);
+  const lastShortcut = useRef<{ action?: Shortcut | "save"; at: number }>({ at: 0 });
+  keys.current = action => {
+    if (fixContext || opening || (lastShortcut.current.action === action && Date.now() - lastShortcut.current.at < 170)) return;
+    lastShortcut.current = { action, at: Date.now() };
+    switch (action) {
+      case "run": if (center.run.status !== "running") runProject(); break;
+      case "restart": if (workspace) runProject(true); break;
+      case "preview": setView("preview"); break;
+      case "stop": if (center.run.status === "running") runCommand("run_stop"); break;
+      case "save": void saveFile(); break;
+    }
+  };
+  useEffect(() => {
+    const handle = (event: KeyboardEvent) => {
+      if (event.isComposing) return;
+      const action = (event.ctrlKey || event.metaKey) && !event.shiftKey && !event.altKey && event.key.toLowerCase() === "s"
+        ? "save" : shortcut(event);
+      if (!action) return;
+      event.preventDefault();
+      event.stopPropagation();
+      keys.current(action);
+    };
+    window.addEventListener("keydown", handle, true);
+    let cancelled = false;
+    let unlisten: (() => void) | undefined;
+    if (native) {
+      void listen<Shortcut>("run-center:shortcut", event => keys.current(event.payload))
+        .then(remove => { if (cancelled) remove(); else unlisten = remove; })
+        .catch(error => { if (!cancelled) setNotice(message(error)); });
+    }
+    return () => { cancelled = true; unlisten?.(); window.removeEventListener("keydown", handle, true); };
+  }, [native]);
 
   return (
     <div className="app-shell">
       <aside className="sidebar">
         <div className="brand">
-          <div className="brand-mark">&lt;//&gt;</div>
-          <div>
-            <strong>SYNTAX</strong>
-            <span>// OVERRIDE</span>
-          </div>
+          <div className="brand-mark"><img src="/syntax-mark.png" width={34} height={34} alt="" /></div>
+          <div><strong>SYNTAX</strong><span>// OVERRIDE</span></div>
         </div>
-
-        <div className="sidebar-section">
+        <div className="sidebar-section project-section">
           <p className="eyebrow">PROJECT</p>
-          <button className="project-row active">
-            <span className="dot" />
-            playground.ts
-          </button>
-          <button className="project-row muted" disabled>
-            + Open folder
-            <span className="soon">SOON</span>
-          </button>
+          {workspace
+            ? <p className="workspace-name" title={workspace.name}>{workspace.name}</p>
+            : <button className="project-row active" onClick={() => setView("editor")}><span className="dot" /> playground.ts</button>}
+          <button className="project-row open-folder" onClick={() => void openFolder()} disabled={opening || center.busy}>+ Open folder</button>
+          {workspace && <FileTree files={workspace.files} levels={levels} active={file?.path} onChoose={entry => void chooseFile(entry)} />}
         </div>
-
-        <div className="sidebar-section">
+        <div className="sidebar-section sidebar-presets">
           <p className="eyebrow">SAVED OVERRIDES</p>
           <div className="preset-list">
-            {presets.map((preset) => (
-              <button
-                className="preset"
-                key={preset.name}
-                onClick={() => setInstruction(preset.command)}
-                title={preset.description}
-              >
-                <span>{preset.name}</span>
-                <small>{preset.command}</small>
-              </button>
-            ))}
+            {presets.map(preset => <button className="preset" key={preset.name} onClick={() => setInstruction(preset.command)}
+              title={preset.description}><span>{preset.name}</span><small>{preset.command}</small></button>)}
           </div>
         </div>
-
-        <div className="sidebar-footer">
-          <span>LOCAL MODE</span>
-          <i />
-          No code leaves this app
-        </div>
+        <div className="sidebar-footer"><span>LOCAL WORKSPACE</span><i />Share code when you request an AI fix</div>
       </aside>
 
       <main className="workspace">
         <header className="topbar">
           <div className="file-meta">
-            <span className="ts-badge">TS</span>
-            <div>
-              <strong>playground.ts</strong>
-              <small>{lineCount} lines · demo workspace</small>
-            </div>
+            <span className="ts-badge">{extension.toUpperCase().slice(0, 3) || "TXT"}</span>
+            <div><strong title={file?.path}>{basename}{dirty ? " ●" : ""}</strong>
+              <small>{source.split("\n").length} lines · {file ? workspace?.name : "demo workspace"}</small></div>
           </div>
-          <div className="top-actions">
-            <button
-              className={view === "editor" ? "ghost active" : "ghost"}
-              onClick={() => setView("editor")}
-            >
-              Editor
-            </button>
-            <button
-              className={view === "diff" ? "ghost active" : "ghost"}
-              onClick={() => proposal && setView("diff")}
-              disabled={!proposal}
-            >
-              Diff
-            </button>
-            <button className="ghost" onClick={undo} disabled={!history.length}>
-              Undo
+          <div className="top-actions" aria-label="Editor toolbar">
+            <button className="ghost" aria-pressed={view === "editor"} onClick={() => setView("editor")}>Editor</button>
+            <button className="ghost" aria-pressed={view === "diff"} onClick={() => setView("diff")} disabled={!proposal}>Diff</button>
+            <button className="ghost" aria-pressed={view === "preview"} aria-keyshortcuts="Control+Shift+P" onClick={() => setView("preview")}>Preview</button>
+            <button className="ghost" onClick={undo} disabled={!history.length}>Undo</button>
+            {file && <button className="ghost" onClick={() => void saveFile()} disabled={!dirty || saving}>Save</button>}
+            <button className="project-run" aria-keyshortcuts="Control+Enter" title="Run project (Ctrl+Enter)"
+              disabled={center.busy || opening || center.run.status === "running"} onClick={() => runProject()}>
+              <span aria-hidden="true">▶</span> Run
             </button>
           </div>
         </header>
 
-        <section className="editor-frame">
-          <div className="editor-toolbar">
-            <div>
-              <span className="status-light" />
-              {view === "diff" && proposal ? "OVERRIDE PREVIEW" : "LIVE EDITOR"}
+        {view === "preview" ? <RunPreview run={center.run} native={native} obscured={fixContext !== null || opening} /> : (
+          <section className="editor-frame">
+            <div className="editor-toolbar"><div><span className="status-light" />{view === "diff" ? "OVERRIDE PREVIEW" : "LIVE EDITOR"}</div><span>{language}</span></div>
+            <div className="editor-host">
+              {view === "diff" && proposal ? (
+                <DiffEditor height="100%" language={language} original={proposal.original} modified={proposal.source}
+                  theme="vs-dark" options={{ fontSize: 14, minimap: { enabled: false }, renderSideBySide: true, readOnly: true, smoothScrolling: true, padding: { top: 18 } }} />
+              ) : (
+                <Editor height="100%" language={language} value={source} onChange={value => setSource(value ?? "")}
+                  theme="vs-dark" options={{ fontSize: 14, minimap: { enabled: false }, smoothScrolling: true, cursorSmoothCaretAnimation: "on", padding: { top: 18 }, fontLigatures: true }} />
+              )}
             </div>
-            <span>TypeScript</span>
-          </div>
+          </section>
+        )}
 
-          <div className="editor-host">
-            {view === "diff" && proposal ? (
-              <DiffEditor
-                height="100%"
-                language="typescript"
-                original={source}
-                modified={proposal}
-                theme="vs-dark"
-                options={{
-                  fontSize: 14,
-                  minimap: { enabled: false },
-                  renderSideBySide: true,
-                  readOnly: true,
-                  smoothScrolling: true,
-                  padding: { top: 18 }
-                }}
-              />
-            ) : (
-              <Editor
-                height="100%"
-                language="typescript"
-                value={source}
-                onChange={(value) => setSource(value ?? "")}
-                theme="vs-dark"
-                options={{
-                  fontSize: 14,
-                  minimap: { enabled: false },
-                  smoothScrolling: true,
-                  cursorSmoothCaretAnimation: "on",
-                  padding: { top: 18 },
-                  fontLigatures: true
-                }}
-              />
-            )}
-          </div>
-        </section>
-
-        <section className="command-deck">
-          <div className="command-head">
-            <div>
-              <span className="slash">//</span>
-              <strong>OVERRIDE COMMAND</strong>
+        <div className="workspace-deck">
+          {view !== "preview" && <section className="command-deck">
+            <div className="command-head">
+              <div><span className="slash">//</span><strong>OVERRIDE COMMAND</strong></div>
+              <span className="mode-pill">{proposal?.summary ? "AI PROPOSAL" : "DEMO ENGINE"}</span>
             </div>
-            <span className="mode-pill">DEMO ENGINE</span>
-          </div>
-
-          <div className="command-row">
-            <textarea
-              value={instruction}
-              onChange={(event) => setInstruction(event.target.value)}
-              placeholder="Describe what should change..."
-              rows={2}
-              onKeyDown={(event) => {
-                if ((event.metaKey || event.ctrlKey) && event.key === "Enter") {
-                  runOverride();
-                }
-              }}
-            />
-            <button className="run-button" onClick={runOverride}>
-              RUN OVERRIDE
-              <span>⌘↵</span>
-            </button>
-          </div>
-
-          {proposal && (
-            <div className="review-bar">
-              <div>
-                <strong>{changed ? "Override ready." : "No changes detected."}</strong>
-                <span>
-                  {changed
-                    ? "Review the diff before anything touches your source."
-                    : "Try another command or edit the source."}
-                </span>
-              </div>
+            <div className="command-row">
+              <textarea aria-label="Override command" value={instruction} onChange={event => setInstruction(event.target.value)}
+                placeholder="Describe what should change…" rows={2} />
+              <button className="run-button" onClick={demoOverride}>RUN OVERRIDE</button>
+            </div>
+            {proposal && view === "diff" && <div className="review-bar">
+              <div><strong>{changed ? "Override ready" : "No changes to apply"}</strong>
+                <span>{proposal.summary || (changed ? "Review the diff before applying the change." : "Try another rule or edit the source.")}</span></div>
               <div className="review-actions">
-                <button className="reject" onClick={rejectOverride}>
-                  Reject
-                </button>
-                <button className="apply" onClick={applyOverride} disabled={!changed}>
-                  Apply changes
-                </button>
+                <button className="reject" onClick={() => { setProposal(null); setView("editor"); }}>Reject</button>
+                <button className="apply" onClick={applyOverride} disabled={!changed}>Apply changes</button>
               </div>
-            </div>
-          )}
-        </section>
+            </div>}
+          </section>}
+          {notice && <p className="workspace-notice" role="status">{notice}</p>}
+        </div>
+
+        <RunCenter run={center.run} visible={center.visible} busy={center.busy || opening || preparingFix} error={center.error}
+          canRestart={workspace !== null} canFix={workspace?.id === center.run.workspaceId && center.run.status === "failed"}
+          toggle={() => center.setVisible(v => !v)} stop={() => runCommand("run_stop")} restart={() => runProject(true)}
+          clear={() => runCommand("run_clear")} fix={() => void prepareFix()} />
+        {fixContext && <FixDialog context={fixContext} close={closeFix} submit={requestFix} />}
       </main>
     </div>
   );
