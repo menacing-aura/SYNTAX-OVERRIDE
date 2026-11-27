@@ -1,16 +1,20 @@
 import { useEffect, useRef, useState } from "react";
 import { invoke, isTauri } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
-import Editor, { DiffEditor } from "@monaco-editor/react";
+import Editor, { DiffEditor, type OnMount } from "@monaco-editor/react";
 import { FixDialog, type FixContext, type FixResult } from "./FixDialog";
+import { RadarView } from "./RadarView";
+import { RadarDiff, RadarDraft } from "./RadarReview";
 import { RunCenter } from "./RunCenter";
 import { RunPreview } from "./RunPreview";
 import { presets, starterCode } from "./demo";
 import { message, shortcut, type RunSnapshot, type Shortcut } from "./run-model";
 import { runDemoOverride } from "./transform";
 import { useRunCenter } from "./use-run-center";
+import { useProjectReview, useRadar } from "./use-radar";
+import type { Location } from "./radar-model";
 
-type View = "editor" | "diff" | "preview";
+type View = "editor" | "diff" | "preview" | "radar";
 type FileEntry = { name: string; path: string; directory: boolean };
 type Workspace = { id: number; name: string; files: FileEntry[] };
 type SourceFile = { path: string; saved: string };
@@ -21,6 +25,11 @@ const languages: Record<string, string> = {
   mjs: "javascript", cjs: "javascript", py: "python", html: "html", css: "css",
   json: "json", md: "markdown", yaml: "yaml", yml: "yaml", toml: "ini", rs: "rust"
 };
+
+function fileLanguage(path: string) {
+  const name = path.split("/").at(-1) ?? path;
+  return languages[name.split(".").at(-1)?.toLowerCase() ?? ""] ?? "plaintext";
+}
 
 function FileTree({ files, levels, active, onChoose, depth = 0 }: {
   files: FileEntry[];
@@ -59,11 +68,17 @@ export default function App() {
   const [proposal, setProposal] = useState<Proposal | null>(null);
   const [history, setHistory] = useState<string[]>([]);
   const [view, setView] = useState<View>("editor");
+  const [diffKind, setDiffKind] = useState<"file" | "project">("file");
+  const [radarInstruction, setRadarInstruction] = useState("");
+  const [jumpTarget, setJumpTarget] = useState<Location | null>(null);
   const [notice, setNotice] = useState("");
   const [fixContext, setFixContext] = useState<FixContext | null>(null);
   const [opening, setOpening] = useState(false);
   const [saving, setSaving] = useState(false);
   const [preparingFix, setPreparingFix] = useState(false);
+  const radar = useRadar(workspace?.id, view === "radar");
+  const review = useProjectReview(workspace?.id);
+  const focusedEditor = useRef<Parameters<OnMount>[0] | null>(null);
   const fileRequest = useRef(0);
   const fixRequest = useRef(0);
   const inPicker = useRef(false);
@@ -72,8 +87,24 @@ export default function App() {
   const dirty = file !== null && source !== file.saved;
   const basename = file?.path.split("/").at(-1) ?? "playground.ts";
   const extension = basename.split(".").at(-1)?.toLowerCase() ?? "";
-  const language = languages[extension] ?? "plaintext";
+  const language = fileLanguage(basename);
   const changed = proposal !== null && proposal.source !== proposal.original && source === proposal.original;
+  const projectDiff = diffKind === "project" ? review.proposal : null;
+
+  function reveal(editor: Parameters<OnMount>[0], row: number) {
+    const model = editor.getModel();
+    if (!model) return;
+    const lineNumber = Math.min(Math.max(1, row), model.getLineCount());
+    editor.setPosition({ lineNumber, column: 1 });
+    editor.revealLineInCenter(lineNumber);
+    editor.focus();
+  }
+
+  useEffect(() => {
+    if (view === "editor" && jumpTarget?.path === file?.path && jumpTarget && focusedEditor.current) {
+      reveal(focusedEditor.current, jumpTarget.line);
+    }
+  }, [view, file?.path, jumpTarget]);
 
   function loadDocument(path: string | null, value: string) {
     setFile(path ? { path, saved: value } : null);
@@ -99,6 +130,8 @@ export default function App() {
         fixRequest.current++;
         setWorkspace(next);
         setLevels({});
+        setRadarInstruction("");
+        setJumpTarget(null);
         loadDocument(null, starterCode);
       }
       return next;
@@ -129,13 +162,24 @@ export default function App() {
       }
       return;
     }
-    if (entry.path === file?.path) { setView("editor"); return; }
+    await openFile(entry.path);
+  }
+
+  async function openFile(path: string, line?: number) {
+    if (!workspace || review.busy) return;
+    const workspaceId = workspace.id;
+    if (path === file?.path) {
+      setJumpTarget(line === undefined ? null : { path, line });
+      setView("editor");
+      return;
+    }
     if (dirty && !window.confirm("Discard unsaved changes and open this file?")) return;
     const revision = ++fileRequest.current;
     try {
-      const value = await invoke<string>("ide_read_file", { workspaceId, path: entry.path });
+      const value = await invoke<string>("ide_read_file", { workspaceId, path });
       if (revision === fileRequest.current && current.current.workspace?.id === workspaceId) {
-        loadDocument(entry.path, value);
+        setJumpTarget(line === undefined ? null : { path, line });
+        loadDocument(path, value);
         setNotice("");
       }
     } catch (error) { if (revision === fileRequest.current) setNotice(message(error)); }
@@ -153,6 +197,7 @@ export default function App() {
       if (current.current.workspace?.id === workspaceId && current.current.file?.path === path) {
         setFile({ path, saved: text });
         setNotice("File saved.");
+        if (radar.index) void radar.scan(false);
       }
     } catch (error) {
       setNotice(message(error));
@@ -177,6 +222,7 @@ export default function App() {
 
   function demoOverride() {
     setProposal({ original: source, source: runDemoOverride(source, instruction) });
+    setDiffKind("file");
     setView("diff");
   }
 
@@ -242,14 +288,42 @@ export default function App() {
       loadDocument(context.target, disc);
     }
     setProposal({ original, source: result.source, summary: result.summary });
+    setDiffKind("file");
     setView("diff");
     closeFix();
+  }
+
+  function showProjectDiff() {
+    setDiffKind("project");
+    setView("diff");
+  }
+
+  async function finishProject(approve: boolean) {
+    const pending = review.proposal;
+    if (!pending) return;
+    const currentEdit = pending.edits.find(edit => edit.path === file?.path);
+    if (approve && currentEdit && dirty) {
+      setNotice("Save or discard your editor changes before applying this proposal.");
+      return;
+    }
+    if (!await review.finish(approve)) return;
+    setJumpTarget(null);
+    if (approve) {
+      if (currentEdit) loadDocument(currentEdit.path, currentEdit.after);
+      else if (!file && pending.edits[0]) loadDocument(pending.edits[0].path, pending.edits[0].after);
+      setNotice("Applied " + pending.edits.length + (pending.edits.length === 1 ? " file change." : " file changes."));
+      void radar.scan(true);
+      setView("editor");
+    } else {
+      setNotice("Project proposal rejected.");
+      setView("radar");
+    }
   }
 
   const keys = useRef<(action: Shortcut | "save") => void>(() => undefined);
   const lastShortcut = useRef<{ action?: Shortcut | "save"; at: number }>({ at: 0 });
   keys.current = action => {
-    if (fixContext || opening || (lastShortcut.current.action === action && Date.now() - lastShortcut.current.at < 170)) return;
+    if (fixContext || review.draft || review.busy || opening || (lastShortcut.current.action === action && Date.now() - lastShortcut.current.at < 170)) return;
     lastShortcut.current = { action, at: Date.now() };
     switch (action) {
       case "run": if (center.run.status !== "running") runProject(); break;
@@ -292,7 +366,7 @@ export default function App() {
           {workspace
             ? <p className="workspace-name" title={workspace.name}>{workspace.name}</p>
             : <button className="project-row active" onClick={() => setView("editor")}><span className="dot" /> playground.ts</button>}
-          <button className="project-row open-folder" onClick={() => void openFolder()} disabled={opening || center.busy}>+ Open folder</button>
+          <button className="project-row open-folder" onClick={() => void openFolder()} disabled={opening || center.busy || review.busy}>+ Open folder</button>
           {workspace && <FileTree files={workspace.files} levels={levels} active={file?.path} onChoose={entry => void chooseFile(entry)} />}
         </div>
         <div className="sidebar-section sidebar-presets">
@@ -314,10 +388,15 @@ export default function App() {
           </div>
           <div className="top-actions" aria-label="Editor toolbar">
             <button className="ghost" aria-pressed={view === "editor"} onClick={() => setView("editor")}>Editor</button>
-            <button className="ghost" aria-pressed={view === "diff"} onClick={() => setView("diff")} disabled={!proposal}>Diff</button>
+            <button className="ghost" aria-pressed={view === "diff"} onClick={() => {
+              if (!proposal && review.proposal) setDiffKind("project");
+              if (proposal && !review.proposal) setDiffKind("file");
+              setView("diff");
+            }} disabled={!proposal && !review.proposal}>Diff</button>
             <button className="ghost" aria-pressed={view === "preview"} aria-keyshortcuts="Control+Shift+P" onClick={() => setView("preview")}>Preview</button>
+            <button className="ghost radar-tab" aria-pressed={view === "radar"} onClick={() => setView("radar")}>Radar</button>
             <button className="ghost" onClick={undo} disabled={!history.length}>Undo</button>
-            {file && <button className="ghost" onClick={() => void saveFile()} disabled={!dirty || saving}>Save</button>}
+            {file && <button className="ghost" onClick={() => void saveFile()} disabled={!dirty || saving || review.busy}>Save</button>}
             <button className="project-run" aria-keyshortcuts="Control+Enter" title="Run project (Ctrl+Enter)"
               disabled={center.busy || opening || center.run.status === "running"} onClick={() => runProject()}>
               <span aria-hidden="true">▶</span> Run
@@ -325,7 +404,18 @@ export default function App() {
           </div>
         </header>
 
-        {view === "preview" ? <RunPreview run={center.run} native={native} obscured={fixContext !== null || opening} /> : (
+        {view === "preview" ? <RunPreview run={center.run} native={native} obscured={fixContext !== null || review.draft !== null || opening} /> :
+          view === "radar" ? <RadarView key={workspace?.id ?? "starter"} index={radar.index} scanning={radar.scanning}
+            ready={workspace !== null} error={radar.error || review.error} opened={file?.path}
+            instruction={radarInstruction} changeInstruction={setRadarInstruction}
+            scan={() => void radar.scan()} openFolder={() => void openFolder().then(next => { if (next) setView("radar"); })}
+            jump={location => void openFile(location.path, location.line)}
+            generate={paths => void review.prepare(radarInstruction, paths)} generating={review.busy || review.tests?.status === "running"}
+            openReview={review.proposal ? showProjectDiff : undefined}
+            runFailure={center.run.workspaceId === workspace?.id ? center.run.failure : null} /> :
+          view === "diff" && projectDiff ? <RadarDiff key={projectDiff.id} proposal={projectDiff} run={review.tests} busy={review.busy}
+            language={fileLanguage} error={review.error} runTests={() => void review.manageTests("start")}
+            stopTests={() => void review.manageTests("stop")} apply={() => void finishProject(true)} reject={() => void finishProject(false)} /> : (
           <section className="editor-frame">
             <div className="editor-toolbar"><div><span className="status-light" />{view === "diff" ? "OVERRIDE PREVIEW" : "LIVE EDITOR"}</div><span>{language}</span></div>
             <div className="editor-host">
@@ -333,7 +423,11 @@ export default function App() {
                 <DiffEditor height="100%" language={language} original={proposal.original} modified={proposal.source}
                   theme="vs-dark" options={{ fontSize: 14, minimap: { enabled: false }, renderSideBySide: true, readOnly: true, smoothScrolling: true, padding: { top: 18 } }} />
               ) : (
-                <Editor height="100%" language={language} value={source} onChange={value => setSource(value ?? "")}
+                <Editor height="100%" language={language} path={file?.path ?? "playground.ts"} value={source} onChange={value => setSource(value ?? "")}
+                  onMount={editor => {
+                    focusedEditor.current = editor;
+                    if (jumpTarget && jumpTarget.path === file?.path) reveal(editor, jumpTarget.line);
+                  }}
                   theme="vs-dark" options={{ fontSize: 14, minimap: { enabled: false }, smoothScrolling: true, cursorSmoothCaretAnimation: "on", padding: { top: 18 }, fontLigatures: true }} />
               )}
             </div>
@@ -341,7 +435,7 @@ export default function App() {
         )}
 
         <div className="workspace-deck">
-          {view !== "preview" && <section className="command-deck">
+          {(view === "editor" || (view === "diff" && !projectDiff)) && <section className="command-deck">
             <div className="command-head">
               <div><span className="slash">//</span><strong>OVERRIDE COMMAND</strong></div>
               <span className="mode-pill">{proposal?.summary ? "AI PROPOSAL" : "DEMO ENGINE"}</span>
@@ -368,6 +462,9 @@ export default function App() {
           toggle={() => center.setVisible(v => !v)} stop={() => runCommand("run_stop")} restart={() => runProject(true)}
           clear={() => runCommand("run_clear")} fix={() => void prepareFix()} />
         {fixContext && <FixDialog context={fixContext} close={closeFix} submit={requestFix} />}
+        {review.draft && <RadarDraft draft={review.draft} close={review.cancel} submit={async key => {
+          if (await review.generate(key)) showProjectDiff();
+        }} />}
       </main>
     </div>
   );

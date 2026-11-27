@@ -4,6 +4,7 @@ import { loader } from "@monaco-editor/react";
 import App from "./App";
 import "./styles.css";
 import "./run-center.css";
+import "./radar.css";
 
 loader.config({ paths: { vs: "/monaco/vs" } });
 

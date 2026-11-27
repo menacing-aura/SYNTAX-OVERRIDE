@@ -180,7 +180,7 @@ pub fn check_context(context: &FixContext, run: &Snapshot) -> Result<(), String>
     Ok(())
 }
 
-fn proposal(body: &Value) -> Result<FixProposal, String> {
+pub(crate) fn response_text(body: &Value) -> Result<&str, String> {
     if body.get("status").and_then(Value::as_str) != Some("completed") {
         return Err("The AI response did not complete.".into());
     }
@@ -188,7 +188,7 @@ fn proposal(body: &Value) -> Result<FixProposal, String> {
         .get("output")
         .and_then(Value::as_array)
         .ok_or("The AI response was missing its output.")?;
-    let text = output
+    output
         .iter()
         .filter(|item| item.get("type").and_then(Value::as_str) == Some("message"))
         .filter_map(|item| item.get("content").and_then(Value::as_array))
@@ -196,9 +196,12 @@ fn proposal(body: &Value) -> Result<FixProposal, String> {
         .find(|item| item.get("type").and_then(Value::as_str) == Some("output_text"))
         .and_then(|item| item.get("text"))
         .and_then(Value::as_str)
-        .ok_or("The AI did not return a proposed edit.")?;
-    let value: FixProposal =
-        serde_json::from_str(text).map_err(|_| "Could not read the proposed edit.")?;
+        .ok_or_else(|| "The AI did not return a proposed edit.".into())
+}
+
+fn proposal(body: &Value) -> Result<FixProposal, String> {
+    let value: FixProposal = serde_json::from_str(response_text(body)?)
+        .map_err(|_| "Could not read the proposed edit.")?;
     if value.source.len() > FILE_LIMIT * 2
         || value.source.contains('\0')
         || value.summary.len() > 1200
@@ -209,16 +212,6 @@ fn proposal(body: &Value) -> Result<FixProposal, String> {
 }
 
 pub async fn request(context: FixContext, api_key: &str) -> Result<FixProposal, String> {
-    let key = api_key.trim();
-    if !key.starts_with("sk-") || key.len() > 500 || key.chars().any(char::is_whitespace) {
-        return Err("Enter an OpenAI API key to request a fix.".into());
-    }
-    let client = reqwest::Client::builder()
-        .https_only(true)
-        .redirect(reqwest::redirect::Policy::none())
-        .timeout(Duration::from_secs(55))
-        .build()
-        .map_err(|_| "Could not open the AI connection.")?;
     let input = serde_json::to_string(&context).map_err(|_| "Could not prepare the request.")?;
     let payload = json!({
         "model": "gpt-4.1-mini",
@@ -233,6 +226,20 @@ pub async fn request(context: FixContext, api_key: &str) -> Result<FixProposal, 
             "required": ["source", "summary"], "additionalProperties": false
         }}}
     });
+    proposal(&send(payload, api_key).await?)
+}
+
+pub(crate) async fn send(payload: Value, api_key: &str) -> Result<Value, String> {
+    let key = api_key.trim();
+    if !key.starts_with("sk-") || key.len() > 500 || key.chars().any(char::is_whitespace) {
+        return Err("Enter an OpenAI API key to request an edit.".into());
+    }
+    let client = reqwest::Client::builder()
+        .https_only(true)
+        .redirect(reqwest::redirect::Policy::none())
+        .timeout(Duration::from_secs(90))
+        .build()
+        .map_err(|_| "Could not open the AI connection.")?;
     let mut response = client
         .post("https://api.openai.com/v1/responses")
         .bearer_auth(key)
@@ -257,8 +264,7 @@ pub async fn request(context: FixContext, api_key: &str) -> Result<FixProposal, 
         }
         body.extend_from_slice(&chunk);
     }
-    let body = serde_json::from_slice(&body).map_err(|_| "Could not read the AI response.")?;
-    proposal(&body)
+    serde_json::from_slice(&body).map_err(|_| "Could not read the AI response.".into())
 }
 
 #[cfg(test)]

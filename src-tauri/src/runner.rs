@@ -401,6 +401,19 @@ impl Runner {
     }
 
     pub fn start(&self, workspace: &Workspace, restart: bool) -> Result<Snapshot, String> {
+        self.start_with(workspace, restart, || project::detect(&workspace.root))
+    }
+
+    pub fn start_plan(&self, workspace: &Workspace, plan: Plan) -> Result<Snapshot, String> {
+        self.start_with(workspace, false, || Ok(plan))
+    }
+
+    fn start_with(
+        &self,
+        workspace: &Workspace,
+        restart: bool,
+        plan: impl FnOnce() -> Result<Plan, String>,
+    ) -> Result<Snapshot, String> {
         let mut session = self.lock()?;
         session.update();
         if session.execution.is_some() && !restart {
@@ -411,7 +424,7 @@ impl Runner {
         next.run_id = session.run_id + 1;
         next.workspace_id = Some(workspace.id);
         *session = next;
-        match project::detect(&workspace.root) {
+        match plan() {
             Ok(plan) => session.launch(&workspace.root, plan),
             Err(err) => session.fail(err),
         }

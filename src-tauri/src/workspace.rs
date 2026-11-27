@@ -1,5 +1,6 @@
 use serde::Serialize;
 use std::{
+    collections::HashSet,
     fs,
     io::{Read, Write},
     path::{Component, Path, PathBuf},
@@ -51,13 +52,20 @@ impl Workspaces {
     }
 
     pub fn get(&self, id: u64) -> Result<Workspace, String> {
-        self.0
-            .lock()
-            .map_err(|_| "Workspace is unavailable.")?
+        self.edit(id, |workspace| Ok(workspace.clone()))
+    }
+
+    pub fn edit<T>(
+        &self,
+        id: u64,
+        edit: impl FnOnce(&Workspace) -> Result<T, String>,
+    ) -> Result<T, String> {
+        let active = self.0.lock().map_err(|_| "Workspace is unavailable.")?;
+        let workspace = active
             .as_ref()
             .filter(|workspace| workspace.id == id)
-            .cloned()
-            .ok_or_else(|| "Open the project folder again.".into())
+            .ok_or("Open the project folder again.")?;
+        edit(workspace)
     }
 }
 
@@ -65,7 +73,7 @@ fn io_error(err: std::io::Error) -> String {
     err.to_string()
 }
 
-fn visible_relative(path: &Path) -> bool {
+pub(crate) fn visible_relative(path: &Path) -> bool {
     path.components().all(|part| {
         let Component::Normal(part) = part else {
             return false;
@@ -147,6 +155,14 @@ pub fn read_editor(root: &Path, path: &str) -> Result<String, String> {
 }
 
 pub fn save(root: &Path, path: &str, expected: &str, text: &str) -> Result<(), String> {
+    let file = checked_target(root, path, expected, text)?;
+    stage_text(&file, text)?
+        .persist(file)
+        .map_err(|err| err.to_string())?;
+    Ok(())
+}
+
+fn checked_target(root: &Path, path: &str, expected: &str, text: &str) -> Result<PathBuf, String> {
     if text.len() > MAX_TEXT_BYTES || text.as_bytes().contains(&0) {
         return Err("Only UTF-8 text under 2 MiB can be saved.".into());
     }
@@ -154,13 +170,71 @@ pub fn save(root: &Path, path: &str, expected: &str, text: &str) -> Result<(), S
     if read_editor(root, path)? != expected {
         return Err("The file changed on disk. Reopen it before saving.".into());
     }
+    Ok(file)
+}
+
+fn stage_text(file: &Path, text: &str) -> Result<tempfile::NamedTempFile, String> {
     let parent = file.parent().ok_or("This file has no parent directory.")?;
-    let mode = fs::metadata(&file).map_err(io_error)?.permissions();
+    let mode = fs::metadata(file).map_err(io_error)?.permissions();
     let mut temp = tempfile::NamedTempFile::new_in(parent).map_err(io_error)?;
     temp.write_all(text.as_bytes()).map_err(io_error)?;
     temp.as_file().set_permissions(mode).map_err(io_error)?;
     temp.as_file().sync_all().map_err(io_error)?;
-    temp.persist(file).map_err(|err| err.to_string())?;
+    Ok(temp)
+}
+
+pub struct Change<'a> {
+    pub path: &'a str,
+    pub before: &'a str,
+    pub after: &'a str,
+}
+
+pub fn apply(root: &Path, changes: &[Change<'_>]) -> Result<(), String> {
+    let mut targets = HashSet::new();
+    let mut staged = Vec::with_capacity(changes.len());
+    // Validate and prepare every replacement before writing to any project path.
+    for edit in changes {
+        let target = checked_target(root, edit.path, edit.before, edit.after)
+            .map_err(|error| format!("{}: {error}", edit.path))?;
+        if !targets.insert(target.clone()) {
+            return Err("Two proposed files resolve to the same path.".into());
+        }
+        let original = stage_text(&target, edit.before)?;
+        let updated = stage_text(&target, edit.after)?;
+        staged.push((target, original, updated));
+    }
+    let mut committed: Vec<(&Change<'_>, PathBuf, tempfile::NamedTempFile)> = Vec::new();
+    for (edit, (target, original, updated)) in changes.iter().zip(staged) {
+        let result = checked_target(root, edit.path, edit.before, edit.after).and_then(|current| {
+            if current != target {
+                return Err("The file now points to a different location.".into());
+            }
+            updated
+                .persist(&target)
+                .map(|_| ())
+                .map_err(|error| error.to_string())
+        });
+        if let Err(error) = result {
+            let mut unrestored = Vec::new();
+            for (earlier, path, backup) in committed.into_iter().rev() {
+                if read_editor(root, earlier.path).as_deref() != Ok(earlier.after)
+                    || resolve(root, earlier.path).as_ref() != Ok(&path)
+                    || backup.persist(path).is_err()
+                {
+                    unrestored.push(earlier.path);
+                }
+            }
+            if unrestored.is_empty() {
+                return Err(format!("Could not apply {}. {error}", edit.path));
+            }
+            return Err(format!(
+                "Could not apply {}. Check these files after the interrupted write: {}",
+                edit.path,
+                unrestored.join(", ")
+            ));
+        }
+        committed.push((edit, target, original));
+    }
     Ok(())
 }
 
@@ -178,6 +252,33 @@ mod tests {
         assert!(save(&root, "main.js", "old", "lost update").is_err());
         assert!(read_editor(&root, "../private.txt").is_err());
         assert!(read_editor(&root, "/etc/hosts").is_err());
+    }
+
+    #[test]
+    fn a_stale_file_prevents_the_entire_proposal_from_applying() {
+        let folder = tempfile::tempdir().unwrap();
+        let root = folder.path().canonicalize().unwrap();
+        fs::write(root.join("a.js"), "a").unwrap();
+        fs::write(root.join("b.js"), "different").unwrap();
+        let edits = [
+            Change {
+                path: "a.js",
+                before: "a",
+                after: "updated a",
+            },
+            Change {
+                path: "b.js",
+                before: "b",
+                after: "updated b",
+            },
+        ];
+        assert!(apply(&root, &edits).is_err());
+        assert_eq!(read_editor(&root, "a.js").unwrap(), "a");
+        assert_eq!(read_editor(&root, "b.js").unwrap(), "different");
+        fs::write(root.join("b.js"), "b").unwrap();
+        apply(&root, &edits).unwrap();
+        assert_eq!(read_editor(&root, "a.js").unwrap(), "updated a");
+        assert_eq!(read_editor(&root, "b.js").unwrap(), "updated b");
     }
 
     #[cfg(unix)]

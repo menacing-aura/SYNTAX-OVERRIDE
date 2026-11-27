@@ -63,7 +63,7 @@ fn flags(items: &[&str]) -> Vec<String> {
     items.iter().map(|s| (*s).into()).collect()
 }
 
-fn package_manager(root: &Path, manifest: &Value) -> &'static str {
+pub(crate) fn package_manager(root: &Path, manifest: &Value) -> &'static str {
     let declared = manifest
         .get("packageManager")
         .and_then(Value::as_str)

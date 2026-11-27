@@ -3,6 +3,7 @@
 mod fix;
 mod preview;
 mod project;
+mod radar;
 mod runner;
 mod static_server;
 mod workspace;
@@ -46,6 +47,7 @@ async fn ide_open_folder(caller: Webview, app: AppHandle) -> Result<Option<Works
         let path = selection.into_path().map_err(|err| err.to_string())?;
         app.state::<Runner>().stop()?;
         app.state::<Preview>().discard();
+        app.state::<radar::Reviews>().reset()?;
         app.state::<Workspaces>().open(&path).map(Some)
     })
     .await
@@ -90,12 +92,9 @@ async fn ide_save_file(
 ) -> Result<(), String> {
     editor(&caller)?;
     background(move || {
-        workspace::save(
-            &app.state::<Workspaces>().get(workspace_id)?.root,
-            &path,
-            &expected,
-            &text,
-        )
+        app.state::<Workspaces>().edit(workspace_id, |selected| {
+            workspace::save(&selected.root, &path, &expected, &text)
+        })
     })
     .await
 }
@@ -209,6 +208,8 @@ fn main() {
         .manage(Workspaces::default())
         .manage(Runner::default())
         .manage(Preview::default())
+        .manage(radar::Radar::default())
+        .manage(radar::Reviews::default())
         .setup(|app| {
             let mut menu = SubmenuBuilder::new(app, "Run");
             for (id, label, shortcut) in SHORTCUTS {
@@ -243,13 +244,20 @@ fn main() {
             preview_refresh,
             preview_open_browser,
             prepare_fix,
-            suggest_fix
+            suggest_fix,
+            radar::radar_scan,
+            radar::radar_prepare,
+            radar::radar_generate,
+            radar::radar_cancel,
+            radar::radar_tests,
+            radar::radar_finish
         ])
         .build(tauri::generate_context!())
         .expect("error while building Syntax Override")
         .run(|app, event| {
             if matches!(event, RunEvent::Exit) {
                 let _ = app.state::<Runner>().stop();
+                let _ = app.state::<radar::Reviews>().reset();
             }
         });
 }
