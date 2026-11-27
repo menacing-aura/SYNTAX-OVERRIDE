@@ -61,7 +61,7 @@ npm run build
 cargo test --locked --manifest-path src-tauri/Cargo.toml
 ```
 
-The v0.2.0 Debian package targets Linux x64 with glibc 2.39 or newer and GTK 3 and WebKitGTK 4.1.
+The Debian package targets Linux x64 with glibc 2.39 or newer and GTK 3 and WebKitGTK 4.1.
 
 ## Roadmap
 
