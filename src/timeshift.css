@@ -85,7 +85,18 @@
   background: #111424;
   font-family: inherit; font-size: 12px;
 }
-.timeshift-comparison select { display: block; margin-top: 3px; }
+.timeshift-comparison select {
+  display: block;
+  margin-top: 3px;
+  appearance: none;
+  color-scheme: dark;
+  padding-inline-end: 27px;
+  background-image: linear-gradient(45deg, transparent 50%, #b9b0d9 50%), linear-gradient(135deg, #b9b0d9 50%, transparent 50%);
+  background-position: right 15px center, right 11px center;
+  background-size: 4px 4px;
+  background-repeat: no-repeat;
+}
+.timeshift-comparison option { background: #111424; color: #eee6ff; }
 .timeshift-snapshot { padding-bottom: 8px; }
 .timeshift-snapshot > span { color: #b6afcf; font-size: 11px; }
 .timeshift-metrics {

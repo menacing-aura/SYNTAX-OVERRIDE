@@ -174,6 +174,10 @@ export function TimeShift({ workspace, openFile, dirty, saving, language, openFo
     setPane(value);
     setSearch("");
     setError("");
+    if (value === "compare" && from === to && entries.length > 1) {
+      setFrom(entries[1].id);
+      setTo(entries[0].id);
+    }
   }
 
   function prepare(recovery: Recovery) {
