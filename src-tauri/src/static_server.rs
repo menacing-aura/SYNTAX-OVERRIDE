@@ -142,7 +142,8 @@ mod tests {
     use super::*;
     use std::{
         io::{Read, Write},
-        net::TcpStream,
+        net::{SocketAddr, TcpStream},
+        time::Instant,
     };
 
     #[test]
@@ -171,6 +172,13 @@ mod tests {
         assert!(request("/%2eenv", &format!("localhost:{port}")).starts_with("HTTP/1.1 404"));
         assert!(request("/", "bad.example").starts_with("HTTP/1.1 403"));
         drop(server);
-        assert!(TcpStream::connect(("127.0.0.1", port)).is_err());
+
+        // tiny_http closes its listening socket on its accept thread.
+        let address = SocketAddr::from(([127, 0, 0, 1], port));
+        let deadline = Instant::now() + Duration::from_secs(1);
+        while TcpStream::connect_timeout(&address, Duration::from_millis(100)).is_ok() {
+            assert!(Instant::now() < deadline, "Preview kept port {port} open");
+            thread::sleep(Duration::from_millis(10));
+        }
     }
 }
