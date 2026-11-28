@@ -6,6 +6,7 @@ mod project;
 mod radar;
 mod runner;
 mod static_server;
+mod timeshift;
 mod workspace;
 
 use fix::{FixContext, FixProposal};
@@ -89,11 +90,42 @@ async fn ide_save_file(
     path: String,
     expected: String,
     text: String,
+    attribution: Option<timeshift::Attribution>,
 ) -> Result<(), String> {
     editor(&caller)?;
     background(move || {
         app.state::<Workspaces>().edit(workspace_id, |selected| {
-            workspace::save(&selected.root, &path, &expected, &text)
+            let Some(attribution) = attribution else {
+                return workspace::save(&selected.root, &path, &expected, &text);
+            };
+            let run = app.state::<Runner>().snapshot().ok().filter(|run| {
+                run.workspace_id == Some(selected.id)
+                    && attribution.run_id.is_none_or(|id| run.run_id == id)
+            });
+            let evidence = timeshift::Evidence {
+                title: attribution.title,
+                prompt: attribution.prompt,
+                model: if attribution.local {
+                    "Built-in preset"
+                } else {
+                    fix::MODEL
+                }
+                .into(),
+                tests: None,
+                run: run.as_ref().and_then(|run| timeshift::outcome(run, false)),
+                affected: app
+                    .state::<radar::Radar>()
+                    .affected(selected.id, std::iter::once(path.as_str())),
+            };
+            app.state::<timeshift::Timeline>().override_files(
+                selected,
+                evidence,
+                &[workspace::Change {
+                    path: &path,
+                    before: &expected,
+                    after: &text,
+                }],
+            )
         })
     })
     .await
@@ -211,6 +243,12 @@ fn main() {
         .manage(radar::Radar::default())
         .manage(radar::Reviews::default())
         .setup(|app| {
+            let history = app
+                .path()
+                .app_local_data_dir()?
+                .join("timeshift")
+                .join("v1");
+            app.manage(timeshift::Timeline::new(history));
             let mut menu = SubmenuBuilder::new(app, "Run");
             for (id, label, shortcut) in SHORTCUTS {
                 menu = menu.item(
@@ -250,7 +288,13 @@ fn main() {
             radar::radar_generate,
             radar::radar_cancel,
             radar::radar_tests,
-            radar::radar_finish
+            radar::radar_finish,
+            timeshift::timeshift_entries,
+            timeshift::timeshift_inspect,
+            timeshift::timeshift_file,
+            timeshift::timeshift_prepare,
+            timeshift::timeshift_apply,
+            timeshift::timeshift_branch
         ])
         .build(tauri::generate_context!())
         .expect("error while building Syntax Override")

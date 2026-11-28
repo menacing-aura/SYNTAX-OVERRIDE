@@ -5,6 +5,7 @@ import App from "./App";
 import "./styles.css";
 import "./run-center.css";
 import "./radar.css";
+import "./timeshift.css";
 
 loader.config({ paths: { vs: "/monaco/vs" } });
 

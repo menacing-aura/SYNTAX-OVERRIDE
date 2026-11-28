@@ -7,18 +7,21 @@ import { RadarView } from "./RadarView";
 import { RadarDiff, RadarDraft } from "./RadarReview";
 import { RunCenter } from "./RunCenter";
 import { RunPreview } from "./RunPreview";
+import { TimeShift } from "./TimeShift";
 import { presets, starterCode } from "./demo";
 import { message, shortcut, type RunSnapshot, type Shortcut } from "./run-model";
 import { runDemoOverride } from "./transform";
 import { useRunCenter } from "./use-run-center";
 import { useProjectReview, useRadar } from "./use-radar";
 import type { Location } from "./radar-model";
+import type { Attribution, Inspection } from "./timeshift-model";
 
-type View = "editor" | "diff" | "preview" | "radar";
+type View = "editor" | "diff" | "preview" | "radar" | "timeline";
 type FileEntry = { name: string; path: string; directory: boolean };
 type Workspace = { id: number; name: string; files: FileEntry[] };
 type SourceFile = { path: string; saved: string };
-type Proposal = { original: string; source: string; summary?: string };
+type Proposal = { original: string; source: string; summary?: string; attribution: Attribution };
+type Accepted = { path: string; source: string; original: string; attribution: Attribution };
 
 const languages: Record<string, string> = {
   ts: "typescript", tsx: "typescript", js: "javascript", jsx: "javascript",
@@ -66,7 +69,8 @@ export default function App() {
   const [source, setSource] = useState(starterCode);
   const [instruction, setInstruction] = useState("Remove console logs");
   const [proposal, setProposal] = useState<Proposal | null>(null);
-  const [history, setHistory] = useState<string[]>([]);
+  const [history, setHistory] = useState<{ source: string; accepted: Accepted | null }[]>([]);
+  const [accepted, setAccepted] = useState<Accepted | null>(null);
   const [view, setView] = useState<View>("editor");
   const [diffKind, setDiffKind] = useState<"file" | "project">("file");
   const [radarInstruction, setRadarInstruction] = useState("");
@@ -75,6 +79,7 @@ export default function App() {
   const [fixContext, setFixContext] = useState<FixContext | null>(null);
   const [opening, setOpening] = useState(false);
   const [saving, setSaving] = useState(false);
+  const [timeBusy, setTimeBusy] = useState(false);
   const [preparingFix, setPreparingFix] = useState(false);
   const radar = useRadar(workspace?.id, view === "radar");
   const review = useProjectReview(workspace?.id);
@@ -110,6 +115,7 @@ export default function App() {
     setFile(path ? { path, saved: value } : null);
     setSource(value);
     setHistory([]);
+    setAccepted(null);
     setProposal(null);
     setView("editor");
   }
@@ -119,7 +125,7 @@ export default function App() {
       setNotice("Open the desktop app to select a project folder.");
       return null;
     }
-    if (inPicker.current || (dirty && !window.confirm("Discard unsaved changes and open another folder?"))) return null;
+    if (timeBusy || inPicker.current || (dirty && !window.confirm("Discard unsaved changes and open another folder?"))) return null;
     inPicker.current = true;
     setOpening(true);
     setNotice("");
@@ -145,7 +151,7 @@ export default function App() {
   }
 
   async function chooseFile(entry: FileEntry) {
-    if (!workspace) return;
+    if (!workspace || timeBusy) return;
     const workspaceId = workspace.id;
     if (entry.directory) {
       if (levels[entry.path]) {
@@ -166,7 +172,7 @@ export default function App() {
   }
 
   async function openFile(path: string, line?: number) {
-    if (!workspace || review.busy) return;
+    if (!workspace || review.busy || timeBusy) return;
     const workspaceId = workspace.id;
     if (path === file?.path) {
       setJumpTarget(line === undefined ? null : { path, line });
@@ -186,17 +192,23 @@ export default function App() {
   }
 
   async function saveFile() {
-    if (!workspace || !file || !dirty || saving) return;
+    if (!workspace || !file || !dirty || saving || timeBusy || review.busy) return;
     const workspaceId = workspace.id;
     const { path, saved } = file;
     const text = source;
+    const attribution = accepted?.path === path ? {
+      ...accepted.attribution,
+      title: accepted.source === text && accepted.original === saved ? accepted.attribution.title :
+        accepted.attribution.title + " with editor changes"
+    } : null;
     setSaving(true);
     setNotice("");
     try {
-      await invoke("ide_save_file", { workspaceId, path, expected: saved, text });
+      await invoke("ide_save_file", { workspaceId, path, expected: saved, text, attribution });
       if (current.current.workspace?.id === workspaceId && current.current.file?.path === path) {
         setFile({ path, saved: text });
-        setNotice("File saved.");
+        setAccepted(null);
+        setNotice(attribution ? "File saved and checkpoint recorded in Timeline." : "File saved.");
         if (radar.index) void radar.scan(false);
       }
     } catch (error) {
@@ -207,7 +219,7 @@ export default function App() {
   }
 
   function runProject(restart = false) {
-    if (opening) return;
+    if (opening || timeBusy) return;
     void center.perform(async () => {
       const project = workspace ?? await openFolder();
       if (!project) return null;
@@ -221,14 +233,16 @@ export default function App() {
   }
 
   function demoOverride() {
-    setProposal({ original: source, source: runDemoOverride(source, instruction) });
+    setProposal({ original: source, source: runDemoOverride(source, instruction),
+      attribution: { prompt: instruction, title: "Apply preset override", local: true } });
     setDiffKind("file");
     setView("diff");
   }
 
   function applyOverride() {
     if (view !== "diff" || !proposal || !changed) return;
-    setHistory(items => [...items, source]);
+    setHistory(items => [...items, { source, accepted }]);
+    if (file) setAccepted({ path: file.path, source: proposal.source, original: proposal.original, attribution: proposal.attribution });
     setSource(proposal.source);
     setProposal(null);
     setView("editor");
@@ -238,7 +252,8 @@ export default function App() {
   function undo() {
     const value = history.at(-1);
     if (value === undefined) return;
-    setSource(value);
+    setSource(value.source);
+    setAccepted(value.accepted);
     setHistory(items => items.slice(0, -1));
     setProposal(null);
     setView("editor");
@@ -287,7 +302,8 @@ export default function App() {
       if (disc !== original) throw new Error("The target file changed on disk. Prepare the fix again.");
       loadDocument(context.target, disc);
     }
-    setProposal({ original, source: result.source, summary: result.summary });
+    setProposal({ original, source: result.source, summary: result.summary,
+      attribution: { prompt: "Fix the error from the failed run", title: result.summary, local: false, runId: context.runId } });
     setDiffKind("file");
     setView("diff");
     closeFix();
@@ -320,10 +336,41 @@ export default function App() {
     }
   }
 
+  async function refreshAfterTimeShift(changes: Inspection["files"]) {
+    const active = current.current;
+    if (!active.workspace) return;
+    const workspaceId = active.workspace.id;
+    fileRequest.current++;
+    const edited = changes.find(change => change.path === active.file?.path);
+    try {
+      const files = await invoke<FileEntry[]>("ide_list_files", { workspaceId, path: "" });
+      if (current.current.workspace?.id !== workspaceId) return;
+      setWorkspace({ ...active.workspace, files });
+      setLevels({});
+      if (edited && current.current.file?.path === active.file?.path) {
+        if (edited.status === "deleted") {
+          setFile(null);
+          setSource(starterCode);
+        } else {
+          const text = await invoke<string>("ide_read_file", { workspaceId, path: edited.path });
+          if (current.current.workspace?.id !== workspaceId || current.current.file?.path !== edited.path) return;
+          setFile({ path: edited.path, saved: text });
+          setSource(text);
+        }
+        setHistory([]);
+        setAccepted(null);
+        setProposal(null);
+      }
+      if (radar.index) void radar.scan(true);
+    } catch (error) {
+      setNotice("TimeShift applied the changes. Reopen the file to refresh the editor. " + message(error));
+    }
+  }
+
   const keys = useRef<(action: Shortcut | "save") => void>(() => undefined);
   const lastShortcut = useRef<{ action?: Shortcut | "save"; at: number }>({ at: 0 });
   keys.current = action => {
-    if (fixContext || review.draft || review.busy || opening || (lastShortcut.current.action === action && Date.now() - lastShortcut.current.at < 170)) return;
+    if (fixContext || review.draft || review.busy || opening || timeBusy || (lastShortcut.current.action === action && Date.now() - lastShortcut.current.at < 170)) return;
     lastShortcut.current = { action, at: Date.now() };
     switch (action) {
       case "run": if (center.run.status !== "running") runProject(); break;
@@ -366,7 +413,7 @@ export default function App() {
           {workspace
             ? <p className="workspace-name" title={workspace.name}>{workspace.name}</p>
             : <button className="project-row active" onClick={() => setView("editor")}><span className="dot" /> playground.ts</button>}
-          <button className="project-row open-folder" onClick={() => void openFolder()} disabled={opening || center.busy || review.busy}>+ Open folder</button>
+          <button className="project-row open-folder" onClick={() => void openFolder()} disabled={opening || center.busy || review.busy || timeBusy}>+ Open folder</button>
           {workspace && <FileTree files={workspace.files} levels={levels} active={file?.path} onChoose={entry => void chooseFile(entry)} />}
         </div>
         <div className="sidebar-section sidebar-presets">
@@ -387,24 +434,28 @@ export default function App() {
               <small>{source.split("\n").length} lines · {file ? workspace?.name : "demo workspace"}</small></div>
           </div>
           <div className="top-actions" aria-label="Editor toolbar">
-            <button className="ghost" aria-pressed={view === "editor"} onClick={() => setView("editor")}>Editor</button>
+            <button className="ghost" aria-pressed={view === "editor"} onClick={() => setView("editor")} disabled={timeBusy}>Editor</button>
             <button className="ghost" aria-pressed={view === "diff"} onClick={() => {
               if (!proposal && review.proposal) setDiffKind("project");
               if (proposal && !review.proposal) setDiffKind("file");
               setView("diff");
-            }} disabled={!proposal && !review.proposal}>Diff</button>
-            <button className="ghost" aria-pressed={view === "preview"} aria-keyshortcuts="Control+Shift+P" onClick={() => setView("preview")}>Preview</button>
-            <button className="ghost radar-tab" aria-pressed={view === "radar"} onClick={() => setView("radar")}>Radar</button>
-            <button className="ghost" onClick={undo} disabled={!history.length}>Undo</button>
-            {file && <button className="ghost" onClick={() => void saveFile()} disabled={!dirty || saving || review.busy}>Save</button>}
+            }} disabled={timeBusy || (!proposal && !review.proposal)}>Diff</button>
+            <button className="ghost" aria-pressed={view === "preview"} aria-keyshortcuts="Control+Shift+P" onClick={() => setView("preview")} disabled={timeBusy}>Preview</button>
+            <button className="ghost radar-tab" aria-pressed={view === "radar"} onClick={() => setView("radar")} disabled={timeBusy}>Radar</button>
+            <button className="ghost radar-tab" aria-pressed={view === "timeline"} onClick={() => setView("timeline")} disabled={timeBusy}>Timeline</button>
+            <button className="ghost" onClick={undo} disabled={!history.length || timeBusy}>Undo</button>
+            {file && <button className="ghost" onClick={() => void saveFile()} disabled={!dirty || saving || review.busy || timeBusy}>Save</button>}
             <button className="project-run" aria-keyshortcuts="Control+Enter" title="Run project (Ctrl+Enter)"
-              disabled={center.busy || opening || center.run.status === "running"} onClick={() => runProject()}>
+              disabled={center.busy || opening || timeBusy || center.run.status === "running"} onClick={() => runProject()}>
               <span aria-hidden="true">▶</span> Run
             </button>
           </div>
         </header>
 
         {view === "preview" ? <RunPreview run={center.run} native={native} obscured={fixContext !== null || review.draft !== null || opening} /> :
+          view === "timeline" ? <TimeShift key={workspace?.id ?? "starter"} workspace={workspace} language={fileLanguage}
+            openFile={file?.path} dirty={dirty} saving={saving || review.busy} setBusy={setTimeBusy}
+            openFolder={() => void openFolder().then(next => { if (next) setView("timeline"); })} applied={refreshAfterTimeShift} /> :
           view === "radar" ? <RadarView key={workspace?.id ?? "starter"} index={radar.index} scanning={radar.scanning}
             ready={workspace !== null} error={radar.error || review.error} opened={file?.path}
             instruction={radarInstruction} changeInstruction={setRadarInstruction}

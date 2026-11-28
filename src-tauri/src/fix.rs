@@ -9,6 +9,7 @@ use std::{path::Path, sync::OnceLock, time::Duration};
 
 const FILE_LIMIT: usize = 24_000;
 const LOG_LIMIT: usize = 10_000;
+pub(crate) const MODEL: &str = "gpt-4.1-mini";
 
 #[derive(Clone, Deserialize, Serialize)]
 pub struct FixFile {
@@ -214,7 +215,7 @@ fn proposal(body: &Value) -> Result<FixProposal, String> {
 pub async fn request(context: FixContext, api_key: &str) -> Result<FixProposal, String> {
     let input = serde_json::to_string(&context).map_err(|_| "Could not prepare the request.")?;
     let payload = json!({
-        "model": "gpt-4.1-mini",
+        "model": MODEL,
         "store": false,
         "max_output_tokens": 12000,
         "input": [

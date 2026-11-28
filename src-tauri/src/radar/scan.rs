@@ -63,7 +63,7 @@ pub struct Symbol {
 pub struct Import {
     request: String,
     line: usize,
-    target: Option<String>,
+    pub(super) target: Option<String>,
     external: bool,
 }
 
@@ -360,21 +360,60 @@ fn python_import(file: &mut RadarFile, node: Node<'_>, code: &str) {
     }
 }
 
+fn grammar(language: Source) -> Option<tree_sitter::Language> {
+    Some(
+        match language {
+            Source::Js => tree_sitter_javascript::LANGUAGE,
+            Source::Ts => tree_sitter_typescript::LANGUAGE_TYPESCRIPT,
+            Source::Tsx => tree_sitter_typescript::LANGUAGE_TSX,
+            Source::Python => tree_sitter_python::LANGUAGE,
+            _ => return None,
+        }
+        .into(),
+    )
+}
+
+pub(crate) fn syntax_errors(path: &str, code: &str) -> usize {
+    if code.trim().is_empty() {
+        return 0;
+    }
+    let Some(language) = source(path) else {
+        return 0;
+    };
+    if language == Source::Json {
+        return usize::from(
+            if path.ends_with("tsconfig.json") || path.ends_with("jsconfig.json") {
+                jsonc_parser::parse_to_serde_value(code, &Default::default()).is_err()
+            } else {
+                serde_json::from_str::<Value>(code).is_err()
+            },
+        );
+    }
+    let Some(grammar) = grammar(language) else {
+        return 0;
+    };
+    let mut parser = Parser::new();
+    if parser.set_language(&grammar).is_err() {
+        return 0;
+    }
+    parser.parse(code, None).map_or(0, |tree| {
+        nodes(tree.root_node())
+            .filter(|node| node.is_error() || node.is_missing())
+            .count()
+    })
+}
+
 fn parse(
     file: &mut RadarFile,
     code: &str,
     language: Source,
     references: &mut HashMap<String, usize>,
 ) {
-    let grammar = match language {
-        Source::Js => tree_sitter_javascript::LANGUAGE,
-        Source::Ts => tree_sitter_typescript::LANGUAGE_TYPESCRIPT,
-        Source::Tsx => tree_sitter_typescript::LANGUAGE_TSX,
-        Source::Python => tree_sitter_python::LANGUAGE,
-        _ => return,
+    let Some(grammar) = grammar(language) else {
+        return;
     };
     let mut parser = Parser::new();
-    if parser.set_language(&grammar.into()).is_err() {
+    if parser.set_language(&grammar).is_err() {
         file.finding(
             "warning",
             1,

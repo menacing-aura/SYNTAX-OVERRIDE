@@ -35,6 +35,8 @@ pub struct Proposal {
     pub id: u64,
     pub workspace_id: u64,
     pub summary: String,
+    #[serde(skip)]
+    pub prompt: String,
     pub edits: Vec<Edit>,
     pub test_command: Option<String>,
 }
@@ -71,7 +73,7 @@ struct State {
 pub struct Reviews(Mutex<State>);
 
 impl Proposal {
-    fn changes(&self) -> Vec<Change<'_>> {
+    pub fn changes(&self) -> Vec<Change<'_>> {
         self.edits
             .iter()
             .map(|edit| Change {
@@ -248,14 +250,21 @@ impl Reviews {
         Ok(status)
     }
 
-    pub fn finish(&self, workspace: &Workspace, id: u64, approve: bool) -> Result<(), String> {
+    pub fn finish(
+        &self,
+        workspace: &Workspace,
+        id: u64,
+        approve: bool,
+        apply: impl FnOnce(&Proposal, &Snapshot) -> Result<(), String>,
+    ) -> Result<(), String> {
         let mut state = self.state()?;
         let proposal = state.proposal(workspace, id)?;
         if approve {
-            if state.tests.snapshot()?.status == Status::Running {
+            let tests = state.tests.snapshot()?;
+            if tests.status == Status::Running {
                 return Err("Wait for the proposal tests to finish.".into());
             }
-            workspace::apply(&workspace.root, &proposal.changes())?;
+            apply(proposal, &tests)?;
         }
         state.stop()?;
         state.proposal = None;
@@ -302,6 +311,7 @@ fn parse_reply(draft: &Draft, raw: &str) -> Result<Proposal, String> {
         id: draft.id,
         workspace_id: draft.workspace_id,
         summary: reply.summary,
+        prompt: draft.instruction.clone(),
         edits,
         test_command: None,
     })
@@ -310,7 +320,7 @@ fn parse_reply(draft: &Draft, raw: &str) -> Result<Proposal, String> {
 pub async fn generate(draft: &Draft, api_key: &str) -> Result<Proposal, String> {
     let input = json!({"request":draft.instruction, "project_files":draft.files});
     let payload = json!({
-        "model": "gpt-4.1-mini",
+        "model": fix::MODEL,
         "store": false,
         "max_output_tokens": 18000,
         "input": [
@@ -368,12 +378,18 @@ mod tests {
             "old auth"
         );
         assert_eq!(proposal.edits[0].before, "old auth");
-        reviews.finish(&project, proposal.id, false).unwrap();
+        reviews
+            .finish(&project, proposal.id, false, |_, _| {
+                panic!("a rejected review cannot write files")
+            })
+            .unwrap();
         assert_eq!(
             fs::read_to_string(project.root.join("user.ts")).unwrap(),
             "old user"
         );
-        assert!(reviews.finish(&project, proposal.id, true).is_err());
+        assert!(reviews
+            .finish(&project, proposal.id, true, |_, _| Ok(()))
+            .is_err());
     }
 
     #[test]
@@ -441,7 +457,11 @@ mod tests {
             fs::read_to_string(project.root.join("app.cjs")).unwrap(),
             "module.exports = false;"
         );
-        reviews.finish(&project, proposal.id, true).unwrap();
+        reviews
+            .finish(&project, proposal.id, true, |proposal, _| {
+                workspace::apply(&project.root, &proposal.changes())
+            })
+            .unwrap();
         assert_eq!(
             fs::read_to_string(project.root.join("app.cjs")).unwrap(),
             "module.exports = true;"

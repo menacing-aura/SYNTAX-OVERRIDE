@@ -4,13 +4,15 @@ mod test_copy;
 
 pub use review::Reviews;
 use review::{Draft, Proposal};
+pub(crate) use scan::syntax_errors;
 use scan::{Index, Inventory};
 use serde::Deserialize;
 use std::sync::Mutex;
 
 use crate::{
-    background, editor,
-    runner::Snapshot,
+    background, editor, fix,
+    runner::{Runner, Snapshot},
+    timeshift,
     workspace::{Workspace, Workspaces},
 };
 use tauri::{AppHandle, Manager, Webview};
@@ -25,6 +27,38 @@ struct Indexed {
 }
 
 impl Radar {
+    pub fn affected<'a>(
+        &self,
+        workspace_id: u64,
+        paths: impl Iterator<Item = &'a str>,
+    ) -> Vec<String> {
+        let mut found: std::collections::BTreeSet<String> = paths.map(str::to_owned).collect();
+        if let Ok(cache) = self.0.lock() {
+            if let Some(cached) = cache
+                .as_ref()
+                .filter(|cached| cached.workspace_id == workspace_id)
+            {
+                let mut dependents = std::collections::HashMap::<&str, Vec<&str>>::new();
+                for file in &cached.index.files {
+                    for dependency in &file.imports {
+                        if let Some(target) = dependency.target.as_deref() {
+                            dependents.entry(target).or_default().push(&file.path);
+                        }
+                    }
+                }
+                let mut pending: Vec<_> = found.iter().cloned().collect();
+                while let Some(next) = pending.pop() {
+                    for file in dependents.get(next.as_str()).into_iter().flatten() {
+                        if found.insert((*file).into()) {
+                            pending.push((*file).into());
+                        }
+                    }
+                }
+            }
+        }
+        found.into_iter().collect()
+    }
+
     fn index(
         &self,
         workspace: &Workspace,
@@ -154,7 +188,32 @@ pub async fn radar_finish(
     editor(&caller)?;
     background(move || {
         app.state::<Workspaces>().edit(workspace_id, |workspace| {
-            app.state::<Reviews>().finish(workspace, id, approve)
+            app.state::<Reviews>()
+                .finish(workspace, id, approve, |proposal, tests| {
+                    let actual_run = app
+                        .state::<Runner>()
+                        .snapshot()
+                        .ok()
+                        .filter(|run| run.workspace_id == Some(workspace.id));
+                    let evidence = timeshift::Evidence {
+                        title: proposal.summary.clone(),
+                        prompt: proposal.prompt.clone(),
+                        model: fix::MODEL.into(),
+                        tests: timeshift::outcome(tests, true),
+                        run: actual_run
+                            .as_ref()
+                            .and_then(|run| timeshift::outcome(run, false)),
+                        affected: app.state::<Radar>().affected(
+                            workspace.id,
+                            proposal.edits.iter().map(|edit| edit.path.as_str()),
+                        ),
+                    };
+                    app.state::<timeshift::Timeline>().override_files(
+                        workspace,
+                        evidence,
+                        &proposal.changes(),
+                    )
+                })
         })
     })
     .await

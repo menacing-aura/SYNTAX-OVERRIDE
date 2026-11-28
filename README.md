@@ -32,6 +32,18 @@ Syntax and symbol analysis covers JavaScript, TypeScript, JSX, TSX, and Python. 
 
 Proposal tests detect a package test script, pytest, or Cargo. They use the installed tools and run with normal local process permissions. Proposals edit existing selected files and support up to eight files per request.
 
+## TimeShift
+
+Open **Timeline** to see local checkpoints from applied Radar proposals and saved file overrides. Each records the saved diff, prompt, model, proposal test outcome, Run Center status at save time, and estimated affected files from Radar.
+
+- **Preview state** shows captured files before or after a checkpoint in a read-only editor.
+- **Compare** shows changed files, line changes, additions to dependency manifests, and changes in syntax error counts.
+- **Review restore** shows the file operations before you approve them. TimeShift records a recovery checkpoint before applying the restore.
+- **Undo this change** prepares a reverse edit using the current file and both saved versions. It combines separate later edits and asks you to review overlaps.
+- **Branch from here** exports the selected snapshot to a new experiment folder outside the open project.
+
+Checkpoints use local application data and preserve supported text contents. They skip hidden files, binary files, symlinks, dependency folders, and generated output. Regular captures support up to 6,000 files and 48 MiB of text, with a 2 MiB limit per file. When a capture is partial, restore applies only the captured files.
+
 ## Stack
 
 - Tauri 2
