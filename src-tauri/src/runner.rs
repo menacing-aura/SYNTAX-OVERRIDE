@@ -497,7 +497,14 @@ mod tests {
         let stopped = runner.stop().unwrap();
         assert_eq!(stopped.status, Status::Stopped);
         assert!(stopped.preview_url.is_none());
-        assert!(TcpStream::connect(("127.0.0.1", second.port.unwrap())).is_err());
+        // tiny_http closes its listening socket on its accept thread.
+        let port = second.port.unwrap();
+        let address = std::net::SocketAddr::from(([127, 0, 0, 1], port));
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(1);
+        while TcpStream::connect_timeout(&address, std::time::Duration::from_millis(100)).is_ok() {
+            assert!(std::time::Instant::now() < deadline, "Preview kept port {port} open");
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
     }
 
     #[test]
