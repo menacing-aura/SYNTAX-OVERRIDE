@@ -1,7 +1,9 @@
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import Editor, { DiffEditor } from "@monaco-editor/react";
 import { presets, starterCode } from "./demo";
 import { runDemoOverride } from "./transform";
+import TerminalPanel from "./terminal/TerminalPanel";
+import { DEFAULT_PANEL_HEIGHT, isToggleShortcut } from "./terminal/terminal-model";
 
 type ViewMode = "editor" | "diff";
 
@@ -11,6 +13,20 @@ export default function App() {
   const [proposal, setProposal] = useState<string | null>(null);
   const [history, setHistory] = useState<string[]>([]);
   const [view, setView] = useState<ViewMode>("editor");
+  const [terminalOpen, setTerminalOpen] = useState(false);
+  const [terminalHeight, setTerminalHeight] = useState(DEFAULT_PANEL_HEIGHT);
+
+  // Ctrl+` toggles the terminal from anywhere, including inside Monaco.
+  useEffect(() => {
+    function onKeyDown(event: KeyboardEvent) {
+      if (!isToggleShortcut(event)) return;
+      event.preventDefault();
+      event.stopPropagation();
+      setTerminalOpen((open) => !open);
+    }
+    window.addEventListener("keydown", onKeyDown, true);
+    return () => window.removeEventListener("keydown", onKeyDown, true);
+  }, []);
 
   const changed = proposal !== null && proposal !== source;
   const lineCount = useMemo(() => source.split("\n").length, [source]);
@@ -90,7 +106,7 @@ export default function App() {
         </div>
       </aside>
 
-      <main className="workspace">
+      <main className={terminalOpen ? "workspace with-terminal" : "workspace"}>
         <header className="topbar">
           <div className="file-meta">
             <span className="ts-badge">TS</span>
@@ -115,6 +131,13 @@ export default function App() {
             </button>
             <button className="ghost" onClick={undo} disabled={!history.length}>
               Undo
+            </button>
+            <button
+              className={terminalOpen ? "ghost active" : "ghost"}
+              onClick={() => setTerminalOpen((open) => !open)}
+              title="Toggle terminal (Ctrl+`)"
+            >
+              Terminal
             </button>
           </div>
         </header>
@@ -213,6 +236,13 @@ export default function App() {
             </div>
           )}
         </section>
+
+        <TerminalPanel
+          open={terminalOpen}
+          height={terminalHeight}
+          onHeightChange={setTerminalHeight}
+          onHide={() => setTerminalOpen(false)}
+        />
       </main>
     </div>
   );

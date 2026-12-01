@@ -3,5 +3,11 @@
   "identifier": "default",
   "description": "Default desktop capability for Syntax Override",
   "windows": ["main"],
-  "permissions": ["core:default"]
+  "permissions": [
+    "core:default",
+    "allow-terminal-spawn",
+    "allow-terminal-write",
+    "allow-terminal-resize",
+    "allow-terminal-kill"
+  ]
 }

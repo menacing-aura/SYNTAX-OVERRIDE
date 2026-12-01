@@ -1,0 +1,233 @@
+.workspace.with-terminal {
+  grid-template-rows: 62px minmax(0, 1fr) auto auto;
+}
+
+.workspace.with-terminal .editor-host {
+  min-height: 120px;
+}
+
+.workspace.with-terminal .command-deck {
+  margin-bottom: 10px;
+}
+
+.terminal-panel {
+  position: relative;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  border-top: 1px solid #1d2430;
+  background: #090c12;
+  box-shadow: 0 -18px 45px rgba(0, 0, 0, 0.28);
+}
+
+.terminal-resize {
+  position: absolute;
+  inset: -4px 0 auto;
+  height: 8px;
+  cursor: ns-resize;
+  z-index: 2;
+}
+
+.terminal-resize:hover {
+  background: linear-gradient(180deg, transparent 3px, rgba(117, 140, 255, 0.55) 3px, rgba(117, 140, 255, 0.55) 5px, transparent 5px);
+}
+
+.terminal-head {
+  height: 34px;
+  flex: none;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 0 10px 0 14px;
+  border-bottom: 1px solid #1a202b;
+  background: #0d1118;
+}
+
+.terminal-tabs,
+.terminal-actions {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+}
+
+.terminal-tabs {
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+
+.terminal-label {
+  margin-right: 8px;
+  color: #8b95a7;
+  font-size: 9px;
+  font-weight: 800;
+  letter-spacing: 0.13em;
+  white-space: nowrap;
+}
+
+.terminal-label .slash {
+  margin-right: 4px;
+  font-size: 11px;
+}
+
+.terminal-tab {
+  height: 24px;
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  padding: 0 4px 0 9px;
+  border: 1px solid transparent;
+  border-radius: 6px;
+  color: #717c8f;
+  font: 11px/1 ui-monospace, SFMono-Regular, Menlo, monospace;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.terminal-tab:hover {
+  color: #cbd2dd;
+}
+
+.terminal-tab.active {
+  color: #eef2f8;
+  border-color: #283247;
+  background: #121826;
+  box-shadow: inset 0 -2px 0 #758cff;
+}
+
+.terminal-status {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: #586173;
+}
+
+.terminal-status.running {
+  background: #758cff;
+  box-shadow: 0 0 9px rgba(117, 140, 255, 0.75);
+}
+
+.terminal-status.exited {
+  background: #586173;
+}
+
+.terminal-status.error {
+  background: #ff6b7d;
+}
+
+.terminal-tab-close,
+.terminal-icon {
+  display: grid;
+  place-items: center;
+  border: 0;
+  background: transparent;
+  color: #6a7487;
+  cursor: pointer;
+}
+
+.terminal-tab-close {
+  width: 16px;
+  height: 16px;
+  border-radius: 4px;
+  font-size: 13px;
+}
+
+.terminal-tab-close:hover,
+.terminal-icon:hover:not(:disabled) {
+  color: #eef2f8;
+  background: #1a2130;
+}
+
+.terminal-icon {
+  width: 24px;
+  height: 24px;
+  border-radius: 6px;
+  font-size: 15px;
+}
+
+.terminal-icon:disabled {
+  opacity: 0.35;
+  cursor: default;
+}
+
+.terminal-hint,
+.terminal-local,
+.terminal-mock {
+  font-size: 8px;
+  font-weight: 800;
+  letter-spacing: 0.12em;
+  white-space: nowrap;
+}
+
+.terminal-hint {
+  margin-right: 4px;
+  color: #4f5868;
+  font-family: ui-monospace, monospace;
+  letter-spacing: 0.04em;
+}
+
+.terminal-local {
+  margin-right: 6px;
+  color: #65d69b;
+}
+
+.terminal-mock {
+  margin-right: 6px;
+  padding: 4px 7px;
+  border: 1px solid #5a4a20;
+  border-radius: 999px;
+  color: #f2c66d;
+  background: rgba(242, 198, 109, 0.08);
+}
+
+.terminal-body {
+  position: relative;
+  flex: 1;
+  min-height: 0;
+}
+
+.terminal-view {
+  position: absolute;
+  inset: 6px 4px 4px 12px;
+}
+
+.terminal-view .xterm-viewport {
+  background-color: #090c12 !important;
+}
+
+.terminal-empty {
+  height: 100%;
+  display: grid;
+  place-content: center;
+  justify-items: center;
+  gap: 8px;
+  padding: 16px;
+  color: #697386;
+  font-size: 11px;
+  text-align: center;
+}
+
+.terminal-empty strong {
+  color: #cbd2dd;
+  font-size: 12px;
+}
+
+.terminal-empty code {
+  padding: 1px 5px;
+  border-radius: 4px;
+  color: #a8b4ff;
+  background: #121826;
+  font-family: ui-monospace, monospace;
+}
+
+.terminal-new {
+  border: 1px solid #667aff;
+  border-radius: 7px;
+  padding: 7px 12px;
+  color: white;
+  background: #5367db;
+  font-size: 10px;
+  font-weight: 700;
+  cursor: pointer;
+}
