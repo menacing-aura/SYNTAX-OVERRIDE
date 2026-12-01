@@ -4,10 +4,16 @@ import { presets, starterCode } from "./demo";
 import { runDemoOverride } from "./transform";
 import HunkPicker from "./HunkPicker";
 import { buildHunks, composedLine, composeSelection } from "./hunks";
+import AiFixPanel from "./AiFixPanel";
+import { requestAiFix } from "./aiFix";
+
+const FILENAME = "playground.ts";
+const LANGUAGE = "typescript";
 
 type DiffEditorInstance = Parameters<DiffOnMount>[0];
 
 type ViewMode = "editor" | "diff";
+type ProposalOrigin = "demo" | "ai";
 
 export default function App() {
   const [source, setSource] = useState(starterCode);
@@ -18,6 +24,14 @@ export default function App() {
   const [keep, setKeep] = useState<ReadonlySet<number>>(new Set());
   const [focused, setFocused] = useState<number | null>(null);
   const diffEditor = useRef<DiffEditorInstance | null>(null);
+  const [origin, setOrigin] = useState<ProposalOrigin>("demo");
+  const [aiOpen, setAiOpen] = useState(false);
+  const [aiInstruction, setAiInstruction] = useState("");
+  const [aiLoading, setAiLoading] = useState(false);
+  const [aiError, setAiError] = useState<string | null>(null);
+  const aiRequest = useRef<AbortController | null>(null);
+  const sourceRef = useRef(source);
+  sourceRef.current = source;
 
   const hunks = useMemo(() => (proposal === null ? [] : buildHunks(source, proposal)), [source, proposal]);
   const selection = useMemo(
@@ -30,13 +44,56 @@ export default function App() {
   const lineCount = useMemo(() => source.split("\n").length, [source]);
   const reviewing = view === "diff" && proposal !== null;
 
-  function runOverride() {
-    const next = runDemoOverride(source, instruction);
+  function openProposal(next: string, from: ProposalOrigin) {
     setProposal(next);
+    setOrigin(from);
     setKeep(new Set(buildHunks(source, next).map((hunk) => hunk.id)));
     setFocused(null);
     setView("diff");
   }
+
+  function runOverride() {
+    openProposal(runDemoOverride(source, instruction), "demo");
+  }
+
+  async function runAiFix() {
+    if (aiLoading) return;
+    const sent = source;
+    const controller = new AbortController();
+    aiRequest.current = controller;
+    setAiLoading(true);
+    setAiError(null);
+    const result = await requestAiFix(
+      { instruction: aiInstruction, filename: FILENAME, language: LANGUAGE, code: sent },
+      { signal: controller.signal }
+    );
+    if (aiRequest.current !== controller) return;
+    aiRequest.current = null;
+    setAiLoading(false);
+    if (!result.ok) {
+      if (result.kind !== "aborted") setAiError(result.message);
+      return;
+    }
+    if (sourceRef.current !== sent) {
+      setAiError("The file changed while AI Fix was running. Run it again on the current file.");
+      return;
+    }
+    setAiOpen(false);
+    openProposal(result.code, "ai");
+  }
+
+  function cancelAiFix() {
+    aiRequest.current?.abort();
+    aiRequest.current = null;
+    setAiLoading(false);
+  }
+
+  function closeAiFix() {
+    cancelAiFix();
+    setAiOpen(false);
+    setAiError(null);
+  }
+
 
   function applyOverride() {
     if (selection === null || selection === source) return;
@@ -103,6 +160,20 @@ export default function App() {
     return () => window.removeEventListener("keydown", onKey);
   }, []);
 
+  useEffect(() => {
+    function onAiKey(event: KeyboardEvent) {
+      if ((event.ctrlKey || event.metaKey) && !event.altKey && !event.shiftKey && event.key.toLowerCase() === "k") {
+        event.preventDefault();
+        event.stopPropagation();
+        setAiOpen(true);
+      }
+    }
+    window.addEventListener("keydown", onAiKey, true);
+    return () => window.removeEventListener("keydown", onAiKey, true);
+  }, []);
+
+  useEffect(() => () => aiRequest.current?.abort(), []);
+
   function rejectOverride() {
     setProposal(null);
     setView("editor");
@@ -132,7 +203,7 @@ export default function App() {
           <p className="eyebrow">PROJECT</p>
           <button className="project-row active">
             <span className="dot" />
-            playground.ts
+            {FILENAME}
           </button>
           <button className="project-row muted" disabled>
             + Open folder
@@ -160,7 +231,7 @@ export default function App() {
         <div className="sidebar-footer">
           <span>LOCAL MODE</span>
           <i />
-          No code leaves this app
+          Code leaves only when you run AI Fix
         </div>
       </aside>
 
@@ -169,11 +240,18 @@ export default function App() {
           <div className="file-meta">
             <span className="ts-badge">TS</span>
             <div>
-              <strong>playground.ts</strong>
+              <strong>{FILENAME}</strong>
               <small>{lineCount} lines · demo workspace</small>
             </div>
           </div>
           <div className="top-actions">
+            <button
+              className={aiOpen ? "ghost ai-fix-trigger active" : "ghost ai-fix-trigger"}
+              onClick={() => setAiOpen(true)}
+              title="AI Fix (Ctrl+K)"
+            >
+              AI Fix <kbd>Ctrl K</kbd>
+            </button>
             <button
               className={view === "editor" ? "ghost active" : "ghost"}
               onClick={() => setView("editor")}
@@ -255,64 +333,82 @@ export default function App() {
           </div>
         </section>
 
-        <section className="command-deck">
-          <div className="command-head">
-            <div>
-              <span className="slash">//</span>
-              <strong>OVERRIDE COMMAND</strong>
-            </div>
-            <span className="mode-pill">DEMO ENGINE</span>
-          </div>
-
-          <div className="command-row">
-            <textarea
-              value={instruction}
-              onChange={(event) => setInstruction(event.target.value)}
-              placeholder="Describe what should change..."
-              rows={2}
-              onKeyDown={(event) => {
-                if ((event.metaKey || event.ctrlKey) && event.key === "Enter") {
-                  runOverride();
-                }
-              }}
-            />
-            <button className="run-button" onClick={runOverride}>
-              RUN OVERRIDE
-              <span>⌘↵</span>
-            </button>
-          </div>
-
-          {proposal && (
-            <div className="review-bar">
+        {aiOpen ? (
+          <AiFixPanel
+            filename={FILENAME}
+            instruction={aiInstruction}
+            loading={aiLoading}
+            error={aiError}
+            onInstructionChange={(value) => {
+              setAiInstruction(value);
+              if (aiError) setAiError(null);
+            }}
+            onSubmit={runAiFix}
+            onCancel={cancelAiFix}
+            onClose={closeAiFix}
+          />
+        ) : (
+          <section className="command-deck">
+            <div className="command-head">
               <div>
-                <strong>
-                  {!changed
-                    ? "No changes detected."
-                    : keptCount === hunks.length
-                      ? "Override ready."
-                      : `Keeping ${keptCount} of ${hunks.length} edits.`}
-                </strong>
-                <span>
-                  {!changed
-                    ? "Try another command or edit the source."
-                    : willChange
-                      ? "Review the diff before anything touches your source."
-                      : "Every edit is skipped. Keep at least one to apply."}
-                </span>
+                <span className="slash">//</span>
+                <strong>OVERRIDE COMMAND</strong>
               </div>
-              <div className="review-actions">
-                <button className="reject" onClick={rejectOverride}>
-                  Reject
-                </button>
-                <button className="apply" onClick={applyOverride} disabled={!willChange}>
-                  {changed && keptCount < hunks.length
-                    ? `Apply ${keptCount} of ${hunks.length}`
-                    : "Apply changes"}
-                </button>
-              </div>
+              <span className="mode-pill">{proposal !== null && origin === "ai" ? "SPEXCON CODE ASSIST" : "DEMO ENGINE"}</span>
             </div>
-          )}
-        </section>
+
+            <div className="command-row">
+              <textarea
+                value={instruction}
+                onChange={(event) => setInstruction(event.target.value)}
+                placeholder="Describe what should change..."
+                rows={2}
+                onKeyDown={(event) => {
+                  if ((event.metaKey || event.ctrlKey) && event.key === "Enter") {
+                    runOverride();
+                  }
+                }}
+              />
+              <button className="run-button" onClick={runOverride}>
+                RUN OVERRIDE
+                <span>⌘↵</span>
+              </button>
+            </div>
+
+            {proposal && (
+              <div className="review-bar">
+                <div>
+                  <strong>
+                    {!changed
+                      ? "No changes detected."
+                      : keptCount === hunks.length
+                        ? origin === "ai"
+                          ? "AI Fix ready."
+                          : "Override ready."
+                        : `Keeping ${keptCount} of ${hunks.length} edits.`}
+                  </strong>
+                  <span>
+                    {!changed
+                      ? "Try another command or edit the source."
+                      : willChange
+                        ? "Review the diff before anything touches your source."
+                        : "Every edit is skipped. Keep at least one to apply."}
+                  </span>
+                </div>
+                <div className="review-actions">
+                  <button className="reject" onClick={rejectOverride}>
+                    Reject
+                  </button>
+                  <button className="apply" onClick={applyOverride} disabled={!willChange}>
+                    {changed && keptCount < hunks.length
+                      ? `Apply ${keptCount} of ${hunks.length}`
+                      : "Apply changes"}
+                  </button>
+                </div>
+              </div>
+            )}
+          </section>
+        )}
       </main>
     </div>
   );

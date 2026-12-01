@@ -14,6 +14,7 @@ The first milestone focuses on the core interaction before connecting an AI prov
 - Override command bar
 - Before/after diff preview
 - Hunk Picker: keep or skip each edit of an override before applying it
+- AI Fix: Spexcon Code Assist proposes a fix, reviewed in the Hunk Picker
 - Apply, reject, and undo controls
 - Saved override presets
 - Tauri desktop shell
@@ -33,6 +34,18 @@ An override rarely gets everything right. When a proposal opens in the diff, the
 Try it with the **Full Sweep** saved override, which produces four hunks on the demo file.
 
 The model lives in `src/hunks.ts` and has no dependencies. `npm test` runs its tests with Node's built-in test runner.
+
+## AI Fix
+
+Press **Ctrl+K** (or **⌘K**), or click **AI Fix** in the top bar, and type what should change. AI Fix sends the current file and your instruction to Spexcon Code Assist, then opens the returned file as a normal proposal: the diff and the Hunk Picker show every edit, and nothing touches your source until you **Apply**.
+
+- Backend: `https://spexcon.conake.com/api/code-fix`, set in one constant, `AI_FIX_ENDPOINT` in `src/aiFix.ts`. For now it runs on Conake's Cloudflare Workers AI backup (Google Gemma 4), labelled **Spexcon Code Assist · Gemma 4 backup** in the panel.
+- No API keys and no telemetry. The only network request is the one you start; the file is sent once per AI Fix.
+- Limits: files up to 24,000 characters, instructions up to 2,000, and 20 requests per hour per network. Errors and rate limits show in the panel.
+- **Esc** cancels a running request or closes the panel. Ctrl+K takes priority over Monaco's Ctrl+K chord shortcuts.
+- Everything else (the demo override engine, presets) still runs locally.
+
+![AI Fix proposal reviewed in the Hunk Picker](docs/screenshots/ai-fix.png)
 
 ## Stack
 
