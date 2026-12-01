@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-timeshift-branch"
+description = "Enables the timeshift_branch command without any pre-configured scope."
+commands.allow = ["timeshift_branch"]
+
+[[permission]]
+identifier = "deny-timeshift-branch"
+description = "Denies the timeshift_branch command without any pre-configured scope."
+commands.deny = ["timeshift_branch"]

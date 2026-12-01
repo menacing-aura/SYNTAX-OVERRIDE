@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-preview-refresh"
+description = "Enables the preview_refresh command without any pre-configured scope."
+commands.allow = ["preview_refresh"]
+
+[[permission]]
+identifier = "deny-preview-refresh"
+description = "Denies the preview_refresh command without any pre-configured scope."
+commands.deny = ["preview_refresh"]

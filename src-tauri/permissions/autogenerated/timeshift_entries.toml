@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-timeshift-entries"
+description = "Enables the timeshift_entries command without any pre-configured scope."
+commands.allow = ["timeshift_entries"]
+
+[[permission]]
+identifier = "deny-timeshift-entries"
+description = "Denies the timeshift_entries command without any pre-configured scope."
+commands.deny = ["timeshift_entries"]

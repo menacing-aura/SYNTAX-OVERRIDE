@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-ide-save-file"
+description = "Enables the ide_save_file command without any pre-configured scope."
+commands.allow = ["ide_save_file"]
+
+[[permission]]
+identifier = "deny-ide-save-file"
+description = "Denies the ide_save_file command without any pre-configured scope."
+commands.deny = ["ide_save_file"]

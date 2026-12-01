@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-timeshift-file"
+description = "Enables the timeshift_file command without any pre-configured scope."
+commands.allow = ["timeshift_file"]
+
+[[permission]]
+identifier = "deny-timeshift-file"
+description = "Denies the timeshift_file command without any pre-configured scope."
+commands.deny = ["timeshift_file"]

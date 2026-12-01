@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-run-snapshot"
+description = "Enables the run_snapshot command without any pre-configured scope."
+commands.allow = ["run_snapshot"]
+
+[[permission]]
+identifier = "deny-run-snapshot"
+description = "Denies the run_snapshot command without any pre-configured scope."
+commands.deny = ["run_snapshot"]
