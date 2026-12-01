@@ -6,6 +6,29 @@ Syntax Override is a desktop code-transformation studio built around a simple wo
 
 **Open code → describe an override → inspect the diff → apply or reject it.**
 
+## What's new in v0.5.0
+
+- **Hunk Picker**: keep or skip each edit of any proposal before it touches your file.
+- **Integrated terminal**: your own shell in a real PTY, right under the editor (Ctrl+`).
+- **AI Fix**: Ctrl+K sends the open file to Spexcon Code Assist (Gemma 4 backup) and opens the result in the Hunk Picker.
+- Everything from v0.4: Run Center, Live Preview, Override Radar, Fix with Override and TimeShift.
+
+See [CHANGELOG.md](CHANGELOG.md) for details.
+
+## Install (Linux x64)
+
+Download the AppImage or the `.deb` from the [v0.5.0 release](https://github.com/menacing-aura/SYNTAX-OVERRIDE/releases/tag/v0.5.0) and check it against `SHA256SUMS`.
+
+```bash
+sha256sum -c SHA256SUMS --ignore-missing
+# AppImage
+chmod +x syntax-override_0.5.0_amd64.AppImage && ./syntax-override_0.5.0_amd64.AppImage
+# or Debian / Ubuntu / Linux Mint
+sudo apt install ./syntax-override_0.5.0_amd64.deb
+```
+
+Requires glibc 2.35 or newer (Ubuntu 22.04+, Linux Mint 21+, Debian 12+) with GTK 3 and WebKitGTK 4.1. The AppImage needs FUSE 2 (`libfuse2`/`libfuse2t64`); without it, run it with `--appimage-extract-and-run`.
+
 ## Live Preview and Run Center
 
 Open a local project folder in the desktop app, then select **Run**. Syntax Override detects Vite, React, Next.js, Node.js, Python and static HTML projects. It uses the project's scripts and installed tools. Install any dependencies the project requires before running it. The editor saves to disk when you select **Save**.
@@ -69,6 +92,18 @@ Press **Ctrl+K** (or **⌘K**), or click **AI Fix** in the top bar, and type wha
 
 ![AI Fix proposal reviewed in the Hunk Picker](docs/screenshots/ai-fix.png)
 
+## Integrated terminal
+
+Press **Ctrl+`** (or the **Terminal** button in the top bar) to open a terminal panel at the bottom of the window, like VS Code.
+
+- Runs your own shell in a real pseudo-terminal: `$SHELL` on Linux and macOS (falls back to `/bin/bash`; macOS starts it as a login shell), Windows PowerShell on Windows (falls back to `%COMSPEC%` / `cmd.exe`).
+- Starts in your home folder.
+- Multiple tabs (`+`), drag the top edge to resize, Ctrl+Shift+C / Ctrl+Shift+V to copy and paste.
+- Closing a tab, reloading the window, or quitting the app kills that shell.
+- Desktop only: in a plain browser (`npm run dev`) the panel explains that it needs the desktop app. For UI work, `npm run dev` and open `/?mockTerminal` to get a clearly labelled fake shell.
+
+**Security:** the terminal is a normal local shell running with your user's permissions — anything you type runs on your machine exactly as it would in your system terminal. Nothing is sent over the network; only the editor window is allowed to call the terminal commands (see `src-tauri/capabilities/default.json`).
+
 ## Stack
 
 - Tauri 2
@@ -76,6 +111,7 @@ Press **Ctrl+K** (or **⌘K**), or click **AI Fix** in the top bar, and type wha
 - TypeScript
 - Vite
 - Monaco Editor
+- xterm.js + portable-pty (terminal)
 
 ## Run locally
 
@@ -104,7 +140,7 @@ npm run build
 cargo test --locked --manifest-path src-tauri/Cargo.toml
 ```
 
-The Debian package targets Linux x64 with glibc 2.39 or newer and GTK 3 and WebKitGTK 4.1.
+The release packages target Linux x64 with glibc 2.35 or newer and GTK 3 and WebKitGTK 4.1. Release builds run on GitHub Actions (`.github/workflows/release-linux.yml`, Ubuntu 22.04).
 
 ## Roadmap
 

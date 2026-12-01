@@ -6,6 +6,7 @@ mod project;
 mod radar;
 mod runner;
 mod static_server;
+mod terminal;
 mod timeshift;
 mod workspace;
 
@@ -13,7 +14,9 @@ use fix::{FixContext, FixProposal};
 use preview::{Bounds, Preview};
 use runner::{Runner, Snapshot};
 use tauri::menu::{MenuBuilder, MenuItemBuilder, SubmenuBuilder};
+use tauri::webview::PageLoadEvent;
 use tauri::{AppHandle, Emitter, EventTarget, Manager, RunEvent, Webview};
+use terminal::Terminals;
 use tauri_plugin_dialog::DialogExt;
 use workspace::{Entry, WorkspaceInfo, Workspaces};
 
@@ -242,6 +245,7 @@ fn main() {
         .manage(Preview::default())
         .manage(radar::Radar::default())
         .manage(radar::Reviews::default())
+        .manage(Terminals::default())
         .setup(|app| {
             let history = app
                 .path()
@@ -294,14 +298,25 @@ fn main() {
             timeshift::timeshift_file,
             timeshift::timeshift_prepare,
             timeshift::timeshift_apply,
-            timeshift::timeshift_branch
+            timeshift::timeshift_branch,
+            terminal::terminal_spawn,
+            terminal::terminal_write,
+            terminal::terminal_resize,
+            terminal::terminal_kill
         ])
+        .on_page_load(|webview, payload| {
+            // A reload drops the frontend's terminal tabs, so drop the shells behind them too.
+            if payload.event() == PageLoadEvent::Started {
+                webview.state::<Terminals>().kill_owned_by(webview.label());
+            }
+        })
         .build(tauri::generate_context!())
         .expect("error while building Syntax Override")
         .run(|app, event| {
             if matches!(event, RunEvent::Exit) {
                 let _ = app.state::<Runner>().stop();
                 let _ = app.state::<radar::Reviews>().reset();
+                app.state::<Terminals>().kill_all();
             }
         });
 }

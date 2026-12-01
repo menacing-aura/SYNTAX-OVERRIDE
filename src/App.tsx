@@ -16,6 +16,8 @@ import HunkPicker from "./HunkPicker";
 import { buildHunks, composedLine, composeSelection } from "./hunks";
 import AiFixPanel from "./AiFixPanel";
 import { requestAiFix } from "./aiFix";
+import TerminalPanel from "./terminal/TerminalPanel";
+import { DEFAULT_PANEL_HEIGHT, isToggleShortcut } from "./terminal/terminal-model";
 import { useProjectReview, useRadar } from "./use-radar";
 import type { Location } from "./radar-model";
 import type { Attribution, Inspection } from "./timeshift-model";
@@ -95,6 +97,8 @@ export default function App() {
   const [aiError, setAiError] = useState<string | null>(null);
   const aiRequest = useRef<AbortController | null>(null);
   const diffEditor = useRef<DiffEditorInstance | null>(null);
+  const [terminalOpen, setTerminalOpen] = useState(false);
+  const [terminalHeight, setTerminalHeight] = useState(DEFAULT_PANEL_HEIGHT);
   const radar = useRadar(workspace?.id, view === "radar");
   const review = useProjectReview(workspace?.id);
   const focusedEditor = useRef<Parameters<OnMount>[0] | null>(null);
@@ -454,6 +458,18 @@ export default function App() {
 
   useEffect(() => () => aiRequest.current?.abort(), []);
 
+  // Ctrl+` toggles the terminal from anywhere, including inside Monaco.
+  useEffect(() => {
+    function onTerminalKey(event: KeyboardEvent) {
+      if (!isToggleShortcut(event)) return;
+      event.preventDefault();
+      event.stopPropagation();
+      setTerminalOpen(open => !open);
+    }
+    window.addEventListener("keydown", onTerminalKey, true);
+    return () => window.removeEventListener("keydown", onTerminalKey, true);
+  }, []);
+
   function showProjectDiff() {
     setDiffKind("project");
     setView("diff");
@@ -571,7 +587,7 @@ export default function App() {
         <div className="sidebar-footer"><span>LOCAL WORKSPACE</span><i />Share code when you request an AI fix</div>
       </aside>
 
-      <main className="workspace">
+      <main className={terminalOpen ? "workspace with-terminal" : "workspace"}>
         <header className="topbar">
           <div className="file-meta">
             <span className="ts-badge">{extension.toUpperCase().slice(0, 3) || "TXT"}</span>
@@ -590,6 +606,8 @@ export default function App() {
             <button className="ghost radar-tab" aria-pressed={view === "timeline"} onClick={() => setView("timeline")} disabled={timeBusy}>Timeline</button>
             <button className={aiOpen ? "ghost ai-fix-trigger active" : "ghost ai-fix-trigger"} onClick={() => openAi.current()}
               disabled={timeBusy} title="AI Fix (Ctrl+K)">AI Fix <kbd>Ctrl K</kbd></button>
+            <button className={terminalOpen ? "ghost active" : "ghost"} aria-pressed={terminalOpen}
+              onClick={() => setTerminalOpen(open => !open)} title="Toggle terminal (Ctrl+`)">Terminal</button>
             <button className="ghost" onClick={undo} disabled={!history.length || timeBusy}>Undo</button>
             {file && <button className="ghost" onClick={() => void saveFile()} disabled={!dirty || saving || review.busy || timeBusy}>Save</button>}
             <button className="project-run" aria-keyshortcuts="Control+Enter" title="Run project (Ctrl+Enter)"
@@ -670,6 +688,9 @@ export default function App() {
           </section>)}
           {notice && <p className="workspace-notice" role="status">{notice}</p>}
         </div>
+
+        <TerminalPanel open={terminalOpen} height={terminalHeight} onHeightChange={setTerminalHeight}
+          onHide={() => setTerminalOpen(false)} />
 
         <RunCenter run={center.run} visible={center.visible} busy={center.busy || opening || preparingFix} error={center.error}
           canRestart={workspace !== null} canFix={workspace?.id === center.run.workspaceId && center.run.status === "failed"}

@@ -2,6 +2,39 @@
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "default",
   "description": "Default desktop capability for Syntax Override",
-  "webviews": ["main"],
-  "permissions": ["core:default"]
+  "webviews": [
+    "main"
+  ],
+  "permissions": [
+    "core:default",
+    "allow-ide-open-folder",
+    "allow-ide-list-files",
+    "allow-ide-read-file",
+    "allow-ide-save-file",
+    "allow-run-start",
+    "allow-run-snapshot",
+    "allow-run-stop",
+    "allow-run-clear",
+    "allow-preview-sync",
+    "allow-preview-refresh",
+    "allow-preview-open-browser",
+    "allow-prepare-fix",
+    "allow-suggest-fix",
+    "allow-radar-scan",
+    "allow-radar-prepare",
+    "allow-radar-generate",
+    "allow-radar-cancel",
+    "allow-radar-tests",
+    "allow-radar-finish",
+    "allow-timeshift-entries",
+    "allow-timeshift-inspect",
+    "allow-timeshift-file",
+    "allow-timeshift-prepare",
+    "allow-timeshift-apply",
+    "allow-timeshift-branch",
+    "allow-terminal-spawn",
+    "allow-terminal-write",
+    "allow-terminal-resize",
+    "allow-terminal-kill"
+  ]
 }
