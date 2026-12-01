@@ -147,6 +147,7 @@ button {
 
 .preset-list {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: 6px;
 }
 
@@ -472,5 +473,363 @@ button {
 
   .command-row {
     grid-template-columns: minmax(0, 1fr) 130px;
+  }
+}
+
+/* Hunk Picker: keep or skip each edit of an override before applying it. */
+
+.diff-layout {
+  height: 100%;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 292px;
+}
+
+.diff-layout > .diff-pane {
+  min-width: 0;
+  min-height: 0;
+}
+
+.hunk-picker {
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  border-left: 1px solid #1a202b;
+  background: #0b0e15;
+}
+
+.hunk-head {
+  display: flex;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 14px 12px 10px;
+}
+
+.hunk-head .eyebrow {
+  margin: 0 0 5px;
+}
+
+.hunk-head strong {
+  font-size: 12px;
+  color: #e7ebf2;
+}
+
+.hunk-bulk {
+  display: flex;
+  gap: 2px;
+}
+
+.hunk-meter {
+  display: flex;
+  gap: 3px;
+  padding: 0 12px 10px;
+  border-bottom: 1px solid #171c25;
+}
+
+.hunk-meter i {
+  flex: 1;
+  height: 3px;
+  border-radius: 999px;
+  background: #222a38;
+  transition: background 0.18s;
+}
+
+.hunk-meter i.on {
+  background: #7c8fff;
+  box-shadow: 0 0 8px rgba(124, 143, 255, 0.5);
+}
+
+.hunk-list {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  margin: 0;
+  padding: 10px;
+  list-style: none;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  align-content: start;
+  gap: 8px;
+}
+
+.hunk-list > li {
+  min-width: 0;
+}
+
+.hunk-card {
+  border: 1px solid #1f2633;
+  border-radius: 9px;
+  background: #0e121a;
+  cursor: pointer;
+  transition: border-color 0.15s, opacity 0.15s;
+}
+
+.hunk-card:hover {
+  border-color: #2c3547;
+}
+
+.hunk-card.focused {
+  border-color: #6176e9;
+  box-shadow: 0 0 0 3px rgba(97, 118, 233, 0.1);
+}
+
+.hunk-card.skipped {
+  opacity: 0.55;
+}
+
+.hunk-card.skipped .hunk-lines span {
+  text-decoration: line-through;
+  text-decoration-color: rgba(255, 255, 255, 0.25);
+}
+
+.hunk-card-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 8px 6px 10px;
+  font-size: 9px;
+  letter-spacing: 0.08em;
+}
+
+.hunk-loc {
+  white-space: nowrap;
+  color: #a8b4ff;
+  font-weight: 800;
+}
+
+.hunk-size {
+  color: #687386;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+}
+
+.hunk-toggle {
+  margin-left: auto;
+  min-width: 48px;
+  border: 1px solid #313947;
+  border-radius: 999px;
+  padding: 3px 8px;
+  background: transparent;
+  color: #8b95a7;
+  font-size: 8px;
+  font-weight: 850;
+  letter-spacing: 0.12em;
+  cursor: pointer;
+}
+
+.hunk-toggle.on {
+  border-color: #667aff;
+  background: #5367db;
+  color: white;
+}
+
+.hunk-toggle:focus-visible,
+.hunk-bulk .ghost:focus-visible {
+  outline: 2px solid #8091ff;
+  outline-offset: 2px;
+}
+
+.hunk-lines {
+  margin: 0;
+  padding: 0 10px 9px;
+  font: 10.5px/1.55 ui-monospace, SFMono-Regular, Menlo, monospace;
+  white-space: pre;
+  overflow: hidden;
+}
+
+.hunk-lines span {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.hunk-lines .del {
+  color: #f08c97;
+}
+
+.hunk-lines .add {
+  color: #7fdcaa;
+}
+
+.hunk-lines .more {
+  color: #586173;
+}
+
+.hunk-empty {
+  padding: 14px 12px;
+  color: #687386;
+  font-size: 11px;
+}
+
+.hunk-keys {
+  margin: 0;
+  padding: 9px 12px 11px;
+  border-top: 1px solid #171c25;
+  color: #586173;
+  font-size: 9px;
+}
+
+.hunk-keys kbd {
+  border: 1px solid #273043;
+  border-radius: 4px;
+  padding: 0 4px;
+  color: #8b95a7;
+  font: 9px ui-monospace, monospace;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .hunk-meter i,
+  .hunk-card {
+    transition: none;
+  }
+}
+
+@media (max-width: 1050px) {
+  .diff-layout {
+    grid-template-columns: minmax(0, 1fr) 240px;
+  }
+}
+
+/* AI Fix: Spexcon Code Assist proposes a fix that opens in the diff + Hunk Picker. */
+
+.ai-fix-trigger {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  color: #b9c3ff;
+}
+
+.ai-fix-trigger kbd {
+  border: 1px solid #2a3346;
+  border-radius: 4px;
+  padding: 1px 4px;
+  color: #7f8aa0;
+  font: 700 8px/1.4 ui-monospace, monospace;
+}
+
+.ai-fix-panel {
+  margin: 12px 18px 18px;
+  padding: 14px;
+  border: 1px solid #3b4880;
+  border-radius: 12px;
+  background:
+    radial-gradient(circle at 100% 0%, rgba(101, 121, 237, 0.12), transparent 45%),
+    linear-gradient(180deg, rgba(19, 24, 38, 0.97), rgba(11, 14, 22, 0.98));
+  box-shadow: 0 18px 55px rgba(0, 0, 0, 0.3);
+}
+
+.ai-fix-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: 10px;
+  color: #a9b3ff;
+  font-size: 9px;
+  letter-spacing: 0.13em;
+}
+
+.ai-fix-head > div {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+}
+
+.ai-fix-file {
+  color: #667189;
+  letter-spacing: 0.04em;
+  font: 600 9px/1 ui-monospace, monospace;
+}
+
+.ai-fix-close {
+  border: 1px solid #2a3243;
+  border-radius: 6px;
+  background: transparent;
+  padding: 3px 6px;
+  color: #6f7a8f;
+  font: 700 8px/1.4 ui-monospace, monospace;
+  cursor: pointer;
+}
+
+.ai-fix-close:disabled {
+  opacity: 0.35;
+  cursor: default;
+}
+
+.ai-fix-panel textarea {
+  resize: none;
+  border: 1px solid #2c3550;
+  border-radius: 9px;
+  background: #080b11;
+  padding: 11px 12px;
+  color: #dfe5ef;
+  font: 12px/1.5 ui-monospace, SFMono-Regular, Menlo, monospace;
+  outline: none;
+}
+
+.ai-fix-panel textarea:focus {
+  border-color: #6579ed;
+}
+
+.ai-fix-panel textarea:disabled {
+  opacity: 0.55;
+}
+
+.ai-fix-run {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+}
+
+.ai-fix-run:disabled {
+  opacity: 0.4;
+  cursor: default;
+  filter: none;
+}
+
+.ai-fix-run.loading {
+  background: linear-gradient(145deg, #3a4690, #2e3973);
+  border-color: #56639f;
+}
+
+.ai-fix-spinner {
+  width: 12px;
+  height: 12px;
+  margin-bottom: 5px;
+  border: 2px solid rgba(204, 212, 255, 0.3);
+  border-top-color: #ccd4ff;
+  border-radius: 50%;
+  animation: ai-fix-spin 0.8s linear infinite;
+}
+
+@keyframes ai-fix-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+.ai-fix-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 14px;
+  margin-top: 9px;
+  color: #687386;
+  font-size: 9px;
+}
+
+.ai-fix-error {
+  color: #ff9aa6;
+}
+
+.ai-fix-label {
+  flex: 0 0 auto;
+  color: #5d6880;
+  font: 600 8px/1 ui-monospace, monospace;
+  letter-spacing: 0.06em;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .ai-fix-spinner {
+    animation-duration: 2.4s;
   }
 }

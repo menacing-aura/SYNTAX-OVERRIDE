@@ -1,7 +1,7 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { invoke, isTauri } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
-import Editor, { DiffEditor, type OnMount } from "@monaco-editor/react";
+import Editor, { DiffEditor, type DiffOnMount, type OnMount } from "@monaco-editor/react";
 import { FixDialog, type FixContext, type FixResult } from "./FixDialog";
 import { RadarView } from "./RadarView";
 import { RadarDiff, RadarDraft } from "./RadarReview";
@@ -12,6 +12,10 @@ import { presets, starterCode } from "./demo";
 import { message, shortcut, type RunSnapshot, type Shortcut } from "./run-model";
 import { runDemoOverride } from "./transform";
 import { useRunCenter } from "./use-run-center";
+import HunkPicker from "./HunkPicker";
+import { buildHunks, composedLine, composeSelection } from "./hunks";
+import AiFixPanel from "./AiFixPanel";
+import { requestAiFix } from "./aiFix";
 import { useProjectReview, useRadar } from "./use-radar";
 import type { Location } from "./radar-model";
 import type { Attribution, Inspection } from "./timeshift-model";
@@ -20,7 +24,9 @@ type View = "editor" | "diff" | "preview" | "radar" | "timeline";
 type FileEntry = { name: string; path: string; directory: boolean };
 type Workspace = { id: number; name: string; files: FileEntry[] };
 type SourceFile = { path: string; saved: string };
-type Proposal = { original: string; source: string; summary?: string; attribution: Attribution };
+type Proposal = { original: string; source: string; summary?: string; origin: ProposalOrigin; attribution: Attribution };
+type ProposalOrigin = "demo" | "ai" | "fix";
+type DiffEditorInstance = Parameters<DiffOnMount>[0];
 type Accepted = { path: string; source: string; original: string; attribution: Attribution };
 
 const languages: Record<string, string> = {
@@ -81,6 +87,14 @@ export default function App() {
   const [saving, setSaving] = useState(false);
   const [timeBusy, setTimeBusy] = useState(false);
   const [preparingFix, setPreparingFix] = useState(false);
+  const [keep, setKeep] = useState<ReadonlySet<number>>(new Set());
+  const [focused, setFocused] = useState<number | null>(null);
+  const [aiOpen, setAiOpen] = useState(false);
+  const [aiInstruction, setAiInstruction] = useState("");
+  const [aiLoading, setAiLoading] = useState(false);
+  const [aiError, setAiError] = useState<string | null>(null);
+  const aiRequest = useRef<AbortController | null>(null);
+  const diffEditor = useRef<DiffEditorInstance | null>(null);
   const radar = useRadar(workspace?.id, view === "radar");
   const review = useProjectReview(workspace?.id);
   const focusedEditor = useRef<Parameters<OnMount>[0] | null>(null);
@@ -93,8 +107,16 @@ export default function App() {
   const basename = file?.path.split("/").at(-1) ?? "playground.ts";
   const extension = basename.split(".").at(-1)?.toLowerCase() ?? "";
   const language = fileLanguage(basename);
-  const changed = proposal !== null && proposal.source !== proposal.original && source === proposal.original;
   const projectDiff = diffKind === "project" ? review.proposal : null;
+  const hunks = useMemo(() => (proposal === null ? [] : buildHunks(proposal.original, proposal.source)), [proposal]);
+  const selection = useMemo(
+    () => (proposal === null ? null : composeSelection(proposal.original, hunks, keep)),
+    [proposal, hunks, keep]
+  );
+  const keptCount = hunks.filter(hunk => keep.has(hunk.id)).length;
+  const changed = proposal !== null && hunks.length > 0 && source === proposal.original;
+  const willChange = changed && selection !== null && selection !== proposal.original;
+  const reviewing = view === "diff" && !projectDiff && proposal !== null;
 
   function reveal(editor: Parameters<OnMount>[0], row: number) {
     const model = editor.getModel();
@@ -232,18 +254,28 @@ export default function App() {
     void center.perform(() => invoke<RunSnapshot>(command));
   }
 
-  function demoOverride() {
-    setProposal({ original: source, source: runDemoOverride(source, instruction),
-      attribution: { prompt: instruction, title: "Apply preset override", local: true } });
+  function openProposal(next: Proposal) {
+    setProposal(next);
+    setKeep(new Set(buildHunks(next.original, next.source).map(hunk => hunk.id)));
+    setFocused(null);
     setDiffKind("file");
     setView("diff");
   }
 
+  function demoOverride() {
+    openProposal({ original: source, source: runDemoOverride(source, instruction), origin: "demo",
+      attribution: { prompt: instruction, title: "Apply preset override", local: true } });
+  }
+
   function applyOverride() {
-    if (view !== "diff" || !proposal || !changed) return;
+    if (view !== "diff" || !proposal || !willChange || selection === null) return;
+    const partial = keptCount < hunks.length;
+    const attribution = partial
+      ? { ...proposal.attribution, title: `${proposal.attribution.title} (kept ${keptCount} of ${hunks.length} edits)` }
+      : proposal.attribution;
     setHistory(items => [...items, { source, accepted }]);
-    if (file) setAccepted({ path: file.path, source: proposal.source, original: proposal.original, attribution: proposal.attribution });
-    setSource(proposal.source);
+    if (file) setAccepted({ path: file.path, source: selection, original: proposal.original, attribution });
+    setSource(selection);
     setProposal(null);
     setView("editor");
     if (file) setNotice("Changes applied to the editor. Save to write them to disk.");
@@ -302,12 +334,125 @@ export default function App() {
       if (disc !== original) throw new Error("The target file changed on disk. Prepare the fix again.");
       loadDocument(context.target, disc);
     }
-    setProposal({ original, source: result.source, summary: result.summary,
+    openProposal({ original, source: result.source, summary: result.summary, origin: "fix",
       attribution: { prompt: "Fix the error from the failed run", title: result.summary, local: false, runId: context.runId } });
-    setDiffKind("file");
-    setView("diff");
     closeFix();
   }
+
+  async function runAiFix() {
+    if (aiLoading) return;
+    const sent = source;
+    const sentPath = file?.path ?? null;
+    const sentWorkspace = workspace?.id ?? null;
+    const prompt = aiInstruction.trim();
+    const controller = new AbortController();
+    aiRequest.current = controller;
+    setAiLoading(true);
+    setAiError(null);
+    const result = await requestAiFix(
+      { instruction: prompt, filename: basename, language, code: sent },
+      { signal: controller.signal }
+    );
+    if (aiRequest.current !== controller) return;
+    aiRequest.current = null;
+    setAiLoading(false);
+    if (!result.ok) {
+      if (result.kind !== "aborted") setAiError(result.message);
+      return;
+    }
+    const now = current.current;
+    if (now.source !== sent || (now.file?.path ?? null) !== sentPath || (now.workspace?.id ?? null) !== sentWorkspace) {
+      setAiError("The file changed while AI Fix was running. Run it again on the current file.");
+      return;
+    }
+    setAiOpen(false);
+    openProposal({ original: sent, source: result.code, origin: "ai",
+      attribution: { prompt, title: `AI Fix: ${prompt.length > 72 ? prompt.slice(0, 69) + "..." : prompt}`, local: false } });
+  }
+
+  function cancelAiFix() {
+    aiRequest.current?.abort();
+    aiRequest.current = null;
+    setAiLoading(false);
+  }
+
+  function closeAiFix() {
+    cancelAiFix();
+    setAiOpen(false);
+    setAiError(null);
+  }
+
+  function toggleHunk(id: number) {
+    setKeep(previous => {
+      const next = new Set(previous);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
+  }
+
+  function focusHunk(id: number) {
+    setFocused(id);
+    const editor = diffEditor.current;
+    if (!editor) return;
+    // The diff shows kept edits only, so a skipped hunk is located by its original lines.
+    if (keep.has(id)) {
+      editor.getModifiedEditor().revealLineInCenter(composedLine(hunks, keep, id));
+    } else {
+      const hunk = hunks[id];
+      editor.getOriginalEditor().revealLineInCenter(hunk ? hunk.originalStart : 1);
+    }
+  }
+
+  useEffect(() => {
+    if (!reviewing) diffEditor.current = null;
+  }, [reviewing]);
+
+  // Keyboard review: J/K move between hunks, X keeps or skips the focused one.
+  const hunkKeys = useRef({ reviewing, hunks, focused, focusHunk, toggleHunk });
+  hunkKeys.current = { reviewing, hunks, focused, focusHunk, toggleHunk };
+  useEffect(() => {
+    function onKey(event: KeyboardEvent) {
+      const state = hunkKeys.current;
+      if (!state.reviewing || !state.hunks.length || event.metaKey || event.ctrlKey || event.altKey) return;
+      const target = event.target as HTMLElement | null;
+      if (target && (target.tagName === "TEXTAREA" || target.tagName === "INPUT")) return;
+      const key = event.key.toLowerCase();
+      const last = state.hunks.length - 1;
+      if (key === "j" || key === "k") {
+        event.preventDefault();
+        const step = key === "j" ? 1 : -1;
+        const from = state.focused ?? (step === 1 ? -1 : last + 1);
+        state.focusHunk(Math.min(last, Math.max(0, from + step)));
+      } else if (key === "x" && state.focused !== null) {
+        event.preventDefault();
+        state.toggleHunk(state.focused);
+      }
+    }
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, []);
+
+  // Ctrl+K / Cmd+K opens AI Fix from anywhere, including inside Monaco.
+  const openAi = useRef<() => void>(() => undefined);
+  openAi.current = () => {
+    if (timeBusy || fixContext || review.draft) return;
+    if (!(view === "editor" || (view === "diff" && !projectDiff))) setView("editor");
+    setAiOpen(true);
+  };
+  useEffect(() => {
+    function onAiKey(event: KeyboardEvent) {
+      if ((event.ctrlKey || event.metaKey) && !event.altKey && !event.shiftKey && event.key.toLowerCase() === "k") {
+        event.preventDefault();
+        event.stopPropagation();
+        openAi.current();
+      }
+    }
+    window.addEventListener("keydown", onAiKey, true);
+    return () => window.removeEventListener("keydown", onAiKey, true);
+  }, []);
+
+  useEffect(() => () => aiRequest.current?.abort(), []);
 
   function showProjectDiff() {
     setDiffKind("project");
@@ -443,6 +588,8 @@ export default function App() {
             <button className="ghost" aria-pressed={view === "preview"} aria-keyshortcuts="Control+Shift+P" onClick={() => setView("preview")} disabled={timeBusy}>Preview</button>
             <button className="ghost radar-tab" aria-pressed={view === "radar"} onClick={() => setView("radar")} disabled={timeBusy}>Radar</button>
             <button className="ghost radar-tab" aria-pressed={view === "timeline"} onClick={() => setView("timeline")} disabled={timeBusy}>Timeline</button>
+            <button className={aiOpen ? "ghost ai-fix-trigger active" : "ghost ai-fix-trigger"} onClick={() => openAi.current()}
+              disabled={timeBusy} title="AI Fix (Ctrl+K)">AI Fix <kbd>Ctrl K</kbd></button>
             <button className="ghost" onClick={undo} disabled={!history.length || timeBusy}>Undo</button>
             {file && <button className="ghost" onClick={() => void saveFile()} disabled={!dirty || saving || review.busy || timeBusy}>Save</button>}
             <button className="project-run" aria-keyshortcuts="Control+Enter" title="Run project (Ctrl+Enter)"
@@ -470,9 +617,16 @@ export default function App() {
           <section className="editor-frame">
             <div className="editor-toolbar"><div><span className="status-light" />{view === "diff" ? "OVERRIDE PREVIEW" : "LIVE EDITOR"}</div><span>{language}</span></div>
             <div className="editor-host">
-              {view === "diff" && proposal ? (
-                <DiffEditor height="100%" language={language} original={proposal.original} modified={proposal.source}
-                  theme="vs-dark" options={{ fontSize: 14, minimap: { enabled: false }, renderSideBySide: true, readOnly: true, smoothScrolling: true, padding: { top: 18 } }} />
+              {reviewing && proposal && selection !== null ? (
+                <div className="diff-layout">
+                  <div className="diff-pane">
+                    <DiffEditor height="100%" language={language} original={proposal.original} modified={selection}
+                      onMount={editor => { diffEditor.current = editor; }}
+                      theme="vs-dark" options={{ fontSize: 14, minimap: { enabled: false }, renderSideBySide: true, readOnly: true, smoothScrolling: true, padding: { top: 18 } }} />
+                  </div>
+                  <HunkPicker hunks={hunks} keep={keep} focused={focused} onToggle={toggleHunk} onFocus={focusHunk}
+                    onKeepAll={() => setKeep(new Set(hunks.map(hunk => hunk.id)))} onSkipAll={() => setKeep(new Set())} />
+                </div>
               ) : (
                 <Editor height="100%" language={language} path={file?.path ?? "playground.ts"} value={source} onChange={value => setSource(value ?? "")}
                   onMount={editor => {
@@ -486,10 +640,14 @@ export default function App() {
         )}
 
         <div className="workspace-deck">
-          {(view === "editor" || (view === "diff" && !projectDiff)) && <section className="command-deck">
+          {(view === "editor" || (view === "diff" && !projectDiff)) && (aiOpen ? (
+            <AiFixPanel filename={basename} instruction={aiInstruction} loading={aiLoading} error={aiError}
+              onInstructionChange={value => { setAiInstruction(value); if (aiError) setAiError(null); }}
+              onSubmit={() => void runAiFix()} onCancel={cancelAiFix} onClose={closeAiFix} />
+          ) : <section className="command-deck">
             <div className="command-head">
               <div><span className="slash">//</span><strong>OVERRIDE COMMAND</strong></div>
-              <span className="mode-pill">{proposal?.summary ? "AI PROPOSAL" : "DEMO ENGINE"}</span>
+              <span className="mode-pill">{proposal?.origin === "ai" ? "SPEXCON CODE ASSIST" : proposal?.origin === "fix" ? "AI PROPOSAL" : "DEMO ENGINE"}</span>
             </div>
             <div className="command-row">
               <textarea aria-label="Override command" value={instruction} onChange={event => setInstruction(event.target.value)}
@@ -497,14 +655,19 @@ export default function App() {
               <button className="run-button" onClick={demoOverride}>RUN OVERRIDE</button>
             </div>
             {proposal && view === "diff" && <div className="review-bar">
-              <div><strong>{changed ? "Override ready" : "No changes to apply"}</strong>
-                <span>{proposal.summary || (changed ? "Review the diff before applying the change." : "Try another rule or edit the source.")}</span></div>
+              <div><strong>{!changed ? "No changes to apply"
+                : keptCount === hunks.length ? (proposal.origin === "ai" ? "AI Fix ready" : "Override ready")
+                : `Keeping ${keptCount} of ${hunks.length} edits`}</strong>
+                <span>{!changed ? "Try another rule or edit the source."
+                  : !willChange ? "Every edit is skipped. Keep at least one to apply."
+                  : proposal.summary || "Review the diff before applying the change."}</span></div>
               <div className="review-actions">
                 <button className="reject" onClick={() => { setProposal(null); setView("editor"); }}>Reject</button>
-                <button className="apply" onClick={applyOverride} disabled={!changed}>Apply changes</button>
+                <button className="apply" onClick={applyOverride} disabled={!willChange}>
+                  {changed && keptCount < hunks.length ? `Apply ${keptCount} of ${hunks.length}` : "Apply changes"}</button>
               </div>
             </div>}
-          </section>}
+          </section>)}
           {notice && <p className="workspace-notice" role="status">{notice}</p>}
         </div>
 
