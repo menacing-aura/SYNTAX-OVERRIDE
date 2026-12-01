@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-ide-list-files"
+description = "Enables the ide_list_files command without any pre-configured scope."
+commands.allow = ["ide_list_files"]
+
+[[permission]]
+identifier = "deny-ide-list-files"
+description = "Denies the ide_list_files command without any pre-configured scope."
+commands.deny = ["ide_list_files"]

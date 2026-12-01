@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-timeshift-inspect"
+description = "Enables the timeshift_inspect command without any pre-configured scope."
+commands.allow = ["timeshift_inspect"]
+
+[[permission]]
+identifier = "deny-timeshift-inspect"
+description = "Denies the timeshift_inspect command without any pre-configured scope."
+commands.deny = ["timeshift_inspect"]

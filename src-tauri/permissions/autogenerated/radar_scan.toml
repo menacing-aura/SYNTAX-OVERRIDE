@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-radar-scan"
+description = "Enables the radar_scan command without any pre-configured scope."
+commands.allow = ["radar_scan"]
+
+[[permission]]
+identifier = "deny-radar-scan"
+description = "Denies the radar_scan command without any pre-configured scope."
+commands.deny = ["radar_scan"]

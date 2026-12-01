@@ -28,5 +28,10 @@ export const presets = [
     name: "Strict Return",
     command: "Add explicit return types",
     description: "Add a return type to the demo function."
+  },
+  {
+    name: "Full Sweep",
+    command: "Remove console logs, prefer const, add explicit return types",
+    description: "Run every demo override at once, then keep only the edits you want in the Hunk Picker."
   }
 ] as const;
