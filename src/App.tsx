@@ -1,7 +1,11 @@
-import { useMemo, useState } from "react";
-import Editor, { DiffEditor } from "@monaco-editor/react";
+import { useEffect, useMemo, useRef, useState } from "react";
+import Editor, { DiffEditor, type DiffOnMount } from "@monaco-editor/react";
 import { presets, starterCode } from "./demo";
 import { runDemoOverride } from "./transform";
+import HunkPicker from "./HunkPicker";
+import { buildHunks, composedLine, composeSelection } from "./hunks";
+
+type DiffEditorInstance = Parameters<DiffOnMount>[0];
 
 type ViewMode = "editor" | "diff";
 
@@ -11,23 +15,93 @@ export default function App() {
   const [proposal, setProposal] = useState<string | null>(null);
   const [history, setHistory] = useState<string[]>([]);
   const [view, setView] = useState<ViewMode>("editor");
+  const [keep, setKeep] = useState<ReadonlySet<number>>(new Set());
+  const [focused, setFocused] = useState<number | null>(null);
+  const diffEditor = useRef<DiffEditorInstance | null>(null);
 
-  const changed = proposal !== null && proposal !== source;
+  const hunks = useMemo(() => (proposal === null ? [] : buildHunks(source, proposal)), [source, proposal]);
+  const selection = useMemo(
+    () => (proposal === null ? null : composeSelection(source, hunks, keep)),
+    [source, proposal, hunks, keep]
+  );
+  const keptCount = hunks.filter((hunk) => keep.has(hunk.id)).length;
+  const changed = proposal !== null && hunks.length > 0;
+  const willChange = selection !== null && selection !== source;
   const lineCount = useMemo(() => source.split("\n").length, [source]);
+  const reviewing = view === "diff" && proposal !== null;
 
   function runOverride() {
     const next = runDemoOverride(source, instruction);
     setProposal(next);
+    setKeep(new Set(buildHunks(source, next).map((hunk) => hunk.id)));
+    setFocused(null);
     setView("diff");
   }
 
   function applyOverride() {
-    if (!proposal || proposal === source) return;
+    if (selection === null || selection === source) return;
     setHistory((items) => [...items, source]);
-    setSource(proposal);
+    setSource(selection);
     setProposal(null);
     setView("editor");
   }
+
+  function toggleHunk(id: number) {
+    setKeep((current) => {
+      const next = new Set(current);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
+  }
+
+  function focusHunk(id: number) {
+    setFocused(id);
+    const editor = diffEditor.current;
+    if (!editor) return;
+    // The diff shows kept edits only, so a skipped hunk is located by its original lines.
+    if (keep.has(id)) {
+      editor.getModifiedEditor().revealLineInCenter(composedLine(hunks, keep, id));
+    } else {
+      const hunk = hunks[id];
+      editor.getOriginalEditor().revealLineInCenter(hunk ? hunk.originalStart : 1);
+    }
+  }
+
+  // Editing the source under an open proposal re-diffs it, so start the new hunks all kept.
+  useEffect(() => {
+    if (proposal !== null) setKeep(new Set(buildHunks(source, proposal).map((hunk) => hunk.id)));
+    setFocused(null);
+  }, [source]);
+
+  useEffect(() => {
+    if (!reviewing) diffEditor.current = null;
+  }, [reviewing]);
+
+  // Keyboard review: J/K move between hunks, X keeps or skips the focused one.
+  const keyState = useRef({ reviewing, hunks, focused, focusHunk, toggleHunk });
+  keyState.current = { reviewing, hunks, focused, focusHunk, toggleHunk };
+  useEffect(() => {
+    function onKey(event: KeyboardEvent) {
+      const state = keyState.current;
+      if (!state.reviewing || !state.hunks.length || event.metaKey || event.ctrlKey || event.altKey) return;
+      const target = event.target as HTMLElement | null;
+      if (target && (target.tagName === "TEXTAREA" || target.tagName === "INPUT")) return;
+      const key = event.key.toLowerCase();
+      const last = state.hunks.length - 1;
+      if (key === "j" || key === "k") {
+        event.preventDefault();
+        const step = key === "j" ? 1 : -1;
+        const from = state.focused ?? (step === 1 ? -1 : last + 1);
+        state.focusHunk(Math.min(last, Math.max(0, from + step)));
+      } else if (key === "x" && state.focused !== null) {
+        event.preventDefault();
+        state.toggleHunk(state.focused);
+      }
+    }
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, []);
 
   function rejectOverride() {
     setProposal(null);
@@ -123,28 +197,44 @@ export default function App() {
           <div className="editor-toolbar">
             <div>
               <span className="status-light" />
-              {view === "diff" && proposal ? "OVERRIDE PREVIEW" : "LIVE EDITOR"}
+              {reviewing ? "OVERRIDE PREVIEW" : "LIVE EDITOR"}
             </div>
             <span>TypeScript</span>
           </div>
 
           <div className="editor-host">
-            {view === "diff" && proposal ? (
-              <DiffEditor
-                height="100%"
-                language="typescript"
-                original={source}
-                modified={proposal}
-                theme="vs-dark"
-                options={{
-                  fontSize: 14,
-                  minimap: { enabled: false },
-                  renderSideBySide: true,
-                  readOnly: true,
-                  smoothScrolling: true,
-                  padding: { top: 18 }
-                }}
-              />
+            {reviewing && selection !== null ? (
+              <div className="diff-layout">
+                <div className="diff-pane">
+                  <DiffEditor
+                    height="100%"
+                    language="typescript"
+                    original={source}
+                    modified={selection}
+                    theme="vs-dark"
+                    onMount={(editor) => {
+                      diffEditor.current = editor;
+                    }}
+                    options={{
+                      fontSize: 14,
+                      minimap: { enabled: false },
+                      renderSideBySide: true,
+                      readOnly: true,
+                      smoothScrolling: true,
+                      padding: { top: 18 }
+                    }}
+                  />
+                </div>
+                <HunkPicker
+                  hunks={hunks}
+                  keep={keep}
+                  focused={focused}
+                  onToggle={toggleHunk}
+                  onFocus={focusHunk}
+                  onKeepAll={() => setKeep(new Set(hunks.map((hunk) => hunk.id)))}
+                  onSkipAll={() => setKeep(new Set())}
+                />
+              </div>
             ) : (
               <Editor
                 height="100%"
@@ -195,19 +285,29 @@ export default function App() {
           {proposal && (
             <div className="review-bar">
               <div>
-                <strong>{changed ? "Override ready." : "No changes detected."}</strong>
+                <strong>
+                  {!changed
+                    ? "No changes detected."
+                    : keptCount === hunks.length
+                      ? "Override ready."
+                      : `Keeping ${keptCount} of ${hunks.length} edits.`}
+                </strong>
                 <span>
-                  {changed
-                    ? "Review the diff before anything touches your source."
-                    : "Try another command or edit the source."}
+                  {!changed
+                    ? "Try another command or edit the source."
+                    : willChange
+                      ? "Review the diff before anything touches your source."
+                      : "Every edit is skipped. Keep at least one to apply."}
                 </span>
               </div>
               <div className="review-actions">
                 <button className="reject" onClick={rejectOverride}>
                   Reject
                 </button>
-                <button className="apply" onClick={applyOverride} disabled={!changed}>
-                  Apply changes
+                <button className="apply" onClick={applyOverride} disabled={!willChange}>
+                  {changed && keptCount < hunks.length
+                    ? `Apply ${keptCount} of ${hunks.length}`
+                    : "Apply changes"}
                 </button>
               </div>
             </div>
