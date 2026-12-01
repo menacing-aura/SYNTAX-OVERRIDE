@@ -1,0 +1,20 @@
+.project-heading { display: flex; justify-content: space-between; align-items: center; gap: 6px; }
+.project-heading .ghost, .editor-toolbar .ghost { padding: 4px 7px; font-size: 11px; }
+.quick-open { width: min(540px, calc(100vw - 36px)); max-height: 70vh; margin: 12vh auto 0; padding: 0; color: #e8eaff; background: #111527; border: 1px solid #585088; border-radius: 10px; }
+.quick-open::backdrop { background: rgb(6 8 19 / 65%); }
+.quick-open-content { display: grid; gap: 10px; padding: 16px; }
+.quick-open input { width: 100%; padding: 9px; border: 1px solid #585088; border-radius: 5px; color: inherit; background: #0b1020; }
+.quick-open ul, .editor-problems ul { list-style: none; margin: 0; padding: 0; }
+.quick-open ul { max-height: 43vh; overflow: auto; }
+.quick-open li { padding: 7px 9px; overflow-wrap: anywhere; cursor: pointer; }
+.quick-open li[aria-selected="true"] { background: #363264; border-radius: 4px; }
+.editor-problems { flex: 0 1 auto; max-height: 160px; overflow: auto; border-top: 1px solid #363158; padding: 8px 12px; background: #101527; font-size: 12px; }
+.editor-problems p { margin: 7px 0; }
+.editor-problems button { width: 100%; display: grid; grid-template-columns: 54px 1fr auto; gap: 8px; padding: 6px; text-align: left; color: inherit; background: transparent; border: 0; border-radius: 4px; overflow-wrap: anywhere; }
+.editor-problems button:hover, .editor-problems button:focus-visible { background: #29264a; }
+.problem-error { color: #ffa2ad; }
+.problem-warning { color: #ffce84; }
+.editor-frame.with-problems { display: flex; flex-direction: column; }
+.with-problems .editor-toolbar { flex: 0 0 36px; }
+.with-problems .editor-host { flex: 1 1 0; min-height: 0; height: auto; }
+.editor-toolbar > div:last-child { display: flex; align-items: center; gap: 8px; }

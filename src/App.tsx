@@ -20,10 +20,13 @@ import TerminalPanel from "./terminal/TerminalPanel";
 import { DEFAULT_PANEL_HEIGHT, isToggleShortcut } from "./terminal/terminal-model";
 import { useProjectReview, useRadar } from "./use-radar";
 import type { Location } from "./radar-model";
+import type * as Monaco from "monaco-editor";
+import { Problems, QuickOpen, type FileEntry } from "./EditorNavigation";
+import "./navigation.css";
 import type { Attribution, Inspection } from "./timeshift-model";
 
 type View = "editor" | "diff" | "preview" | "radar" | "timeline";
-type FileEntry = { name: string; path: string; directory: boolean };
+
 type Workspace = { id: number; name: string; files: FileEntry[] };
 type SourceFile = { path: string; saved: string };
 type Proposal = { original: string; source: string; summary?: string; origin: ProposalOrigin; attribution: Attribution };
@@ -102,6 +105,70 @@ export default function App() {
   const radar = useRadar(workspace?.id, view === "radar");
   const review = useProjectReview(workspace?.id);
   const focusedEditor = useRef<Parameters<OnMount>[0] | null>(null);
+  const [quickOpen, setQuickOpen] = useState(false);
+  const [fileIndex, setFileIndex] = useState({ files: [] as string[], loading: false, incomplete: false, error: "" });
+  const [problemsOpen, setProblemsOpen] = useState(false);
+  const [editorApi, setEditorApi] = useState<{ editor: Parameters<OnMount>[0]; monaco: typeof Monaco } | null>(null);
+
+  useEffect(() => {
+    if (!quickOpen) return;
+    if (!workspace) {
+      setFileIndex({ files: ["playground.ts"], loading: false, incomplete: false, error: "" });
+      return;
+    }
+    let cancelled = false;
+    const project = workspace;
+    setFileIndex({ files: [], loading: true, incomplete: false, error: "" });
+    async function indexFiles() {
+      const pending = [{ entries: project.files, depth: 0 }];
+      const files: string[] = [];
+      let incomplete = false;
+      let directories = 0;
+      while (pending.length && !cancelled) {
+        const { entries, depth } = pending.pop()!;
+        incomplete ||= entries.length >= 1500;
+        for (const entry of entries) {
+          if (files.length >= 8000 || cancelled) break;
+          if (!entry.directory) {
+            files.push(entry.path);
+            continue;
+          }
+          if (depth >= 12 || directories >= 350) {
+            incomplete = true;
+            continue;
+          }
+          directories++;
+          try {
+            const children = await invoke<FileEntry[]>("ide_list_files", { workspaceId: project.id, path: entry.path });
+            pending.push({ entries: children, depth: depth + 1 });
+          } catch {
+            incomplete = true;
+          }
+        }
+        if (files.length >= 8000) {
+          incomplete = true;
+          break;
+        }
+        if (!cancelled) setFileIndex({ files: [...files], loading: pending.length > 0, incomplete, error: "" });
+      }
+    }
+    void indexFiles();
+    return () => { cancelled = true; };
+  }, [quickOpen, workspace]);
+
+  useEffect(() => {
+    function openQuickly(event: KeyboardEvent) {
+      if ((event.ctrlKey || event.metaKey) && !event.shiftKey && !event.altKey && event.key.toLowerCase() === "p" &&
+          !timeBusy && !opening && !review.busy && !fixContext && !review.draft) {
+        event.preventDefault();
+        event.stopPropagation();
+        setQuickOpen(true);
+      }
+    }
+    window.addEventListener("keydown", openQuickly, true);
+    return () => window.removeEventListener("keydown", openQuickly, true);
+  }, [timeBusy, opening, review.busy, fixContext, review.draft]);
+
   const fileRequest = useRef(0);
   const fixRequest = useRef(0);
   const inPicker = useRef(false);
@@ -570,7 +637,10 @@ export default function App() {
           <div><strong>SYNTAX</strong><span>// OVERRIDE</span></div>
         </div>
         <div className="sidebar-section project-section">
-          <p className="eyebrow">PROJECT</p>
+          <div className="project-heading"><p className="eyebrow">PROJECT</p>
+            <button className="ghost" aria-keyshortcuts="Control+P Meta+P" title="Quick Open (Ctrl/Cmd+P)"
+              disabled={opening || timeBusy || review.busy || !!fixContext || !!review.draft} onClick={() => setQuickOpen(true)}>Quick Open</button>
+          </div>
           {workspace
             ? <p className="workspace-name" title={workspace.name}>{workspace.name}</p>
             : <button className="project-row active" onClick={() => setView("editor")}><span className="dot" /> playground.ts</button>}
@@ -587,6 +657,11 @@ export default function App() {
         <div className="sidebar-footer"><span>LOCAL WORKSPACE</span><i />Share code when you request an AI fix</div>
       </aside>
 
+      {quickOpen && <QuickOpen {...fileIndex} onClose={() => setQuickOpen(false)} onOpen={path => {
+        setQuickOpen(false);
+        if (workspace) void openFile(path);
+        else setView("editor");
+      }} />}
       <main className={terminalOpen ? "workspace with-terminal" : "workspace"}>
         <header className="topbar">
           <div className="file-meta">
@@ -617,7 +692,7 @@ export default function App() {
           </div>
         </header>
 
-        {view === "preview" ? <RunPreview run={center.run} native={native} obscured={fixContext !== null || review.draft !== null || opening} /> :
+        {view === "preview" ? <RunPreview run={center.run} native={native} obscured={fixContext !== null || review.draft !== null || opening || quickOpen} /> :
           view === "timeline" ? <TimeShift key={workspace?.id ?? "starter"} workspace={workspace} language={fileLanguage}
             openFile={file?.path} dirty={dirty} saving={saving || review.busy} setBusy={setTimeBusy}
             openFolder={() => void openFolder().then(next => { if (next) setView("timeline"); })} applied={refreshAfterTimeShift} /> :
@@ -632,8 +707,9 @@ export default function App() {
           view === "diff" && projectDiff ? <RadarDiff key={projectDiff.id} proposal={projectDiff} run={review.tests} busy={review.busy}
             language={fileLanguage} error={review.error} runTests={() => void review.manageTests("start")}
             stopTests={() => void review.manageTests("stop")} apply={() => void finishProject(true)} reject={() => void finishProject(false)} /> : (
-          <section className="editor-frame">
-            <div className="editor-toolbar"><div><span className="status-light" />{view === "diff" ? "OVERRIDE PREVIEW" : "LIVE EDITOR"}</div><span>{language}</span></div>
+          <section className={view === "editor" && problemsOpen ? "editor-frame with-problems" : "editor-frame"}>
+            <div className="editor-toolbar"><div><span className="status-light" />{view === "diff" ? "OVERRIDE PREVIEW" : "LIVE EDITOR"}</div><div>{view === "editor" && <button className="ghost" aria-pressed={problemsOpen} onClick={() => setProblemsOpen(open => !open)}>Problems</button>}
+              <span>{language}</span></div></div>
             <div className="editor-host">
               {reviewing && proposal && selection !== null ? (
                 <div className="diff-layout">
@@ -647,13 +723,16 @@ export default function App() {
                 </div>
               ) : (
                 <Editor height="100%" language={language} path={file?.path ?? "playground.ts"} value={source} onChange={value => setSource(value ?? "")}
-                  onMount={editor => {
+                  onMount={(editor, monaco) => {
                     focusedEditor.current = editor;
+                    setEditorApi({ editor, monaco });
+                    editor.onDidDispose(() => setEditorApi(current => current?.editor === editor ? null : current));
                     if (jumpTarget && jumpTarget.path === file?.path) reveal(editor, jumpTarget.line);
                   }}
                   theme="vs-dark" options={{ fontSize: 14, minimap: { enabled: false }, smoothScrolling: true, cursorSmoothCaretAnimation: "on", padding: { top: 18 }, fontLigatures: true }} />
               )}
             </div>
+            {view === "editor" && problemsOpen && editorApi && <Problems {...editorApi} filename={basename} />}
           </section>
         )}
 
